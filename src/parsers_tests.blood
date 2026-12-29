@@ -1,0 +1,133 @@
+namespace orbital_pulse
+
+test "utc date and yesterday formatting" {
+    // 2026-01-01T00:00:00Z = 1767225600
+    assert utc_date_from_epoch_s(1767225600u64) == "2026-01-01"
+    assert utc_yesterday_date_from_epoch_s(1767225600u64) == "2025-12-31"
+    assert utc_iso_from_epoch_s(1767225600u64) == "2026-01-01T00:00:00Z"
+}
+
+test "kp scale and xray flare class helpers" {
+    assert kp_to_g_scale(2.3) == "G0"
+    assert kp_to_g_scale(5.0) == "G1"
+    assert kp_to_g_scale(6.3) == "G2"
+    assert kp_to_g_scale(7.0) == "G3"
+    assert kp_to_g_scale(8.2) == "G4"
+    assert kp_to_g_scale(9.0) == "G5"
+
+    assert flux_to_flare_class(4.1e-8) == "A4.1"
+    assert flux_to_flare_class(2.5e-7) == "B2.5"
+    assert flux_to_flare_class(3.2e-6) == "C3.2"
+    assert flux_to_flare_class(1.4e-5) == "M1.4"
+    assert flux_to_flare_class(2.0e-4) == "X2.0"
+
+    assert format_one_decimal(std.f64.NAN) == "0.0"
+    assert format_one_decimal(std.f64.INFINITY) == "0.0"
+    assert format_one_decimal(-5.0) == "0.0"
+    assert format_one_decimal(1.0e20) == "1000000000.0"
+}
+
+test "celestrak gp json parsing and truncation limit" {
+    let sample = "[{\"OBJECT_NAME\":\"ISS (ZARYA)\",\"OBJECT_ID\":\"1998-067A\",\"EPOCH\":\"2026-12-29T12:00:00\",\"MEAN_MOTION\":15.498,\"ECCENTRICITY\":0.00067,\"INCLINATION\":51.64,\"RA_OF_ASC_NODE\":212.4,\"ARG_OF_PERICENTER\":130.1,\"MEAN_ANOMALY\":312.5,\"EPHEMERIS_TYPE\":0,\"CLASSIFICATION_TYPE\":\"U\",\"NORAD_CAT_ID\":25544,\"ELEMENT_SET_NO\":999,\"REV_AT_EPOCH\":48912,\"BSTAR\":0.00012,\"MEAN_MOTION_DOT\":0.00009,\"MEAN_MOTION_DDOT\":0},{\"OBJECT_NAME\":\"CSS (TIANHE)\",\"OBJECT_ID\":\"2021-035A\",\"EPOCH\":\"2026-12-29T12:00:00\",\"MEAN_MOTION\":15.6,\"ECCENTRICITY\":0.0005,\"INCLINATION\":41.47,\"NORAD_CAT_ID\":48274}]"
+    let resp = parse_celestrak_gp(sample, "stations", 1u64, "2026-12-29T16:00:00Z", 900u64)
+    assert resp.status == "ok"
+    assert resp.total_available == 2u64
+    assert resp.returned_count == 1u64
+    assert resp.truncated
+    assert resp.satellites[0u64].norad_cat_id == 25544u64
+    assert resp.satellites[0u64].object_name == "ISS (ZARYA)"
+
+    let bad = parse_celestrak_gp("{not json", "stations", 10u64, "2026-12-29T16:00:00Z", 900u64)
+    assert bad.status == "error"
+    assert bad.satellites.is_empty()
+}
+
+test "swpc solar wind kp xray and alerts parsing" {
+    let sw_json = "[[\"time_tag\",\"density\",\"speed\",\"temperature\"],[\"2026-12-29 16:00:00\",\"4.2\",\"438.5\",\"112000\"],[\"2026-12-29 16:01:00\",null,null,null]]"
+    let sw = parse_swpc_solar_wind(sw_json)
+    assert sw.is_some()
+    if sw is .Some(s) {
+        assert s.time_tag == "2026-12-29 16:00:00"
+        assert s.speed_km_s == .Some(438.5)
+        assert s.density_p_cm3 == .Some(4.2)
+    }
+
+    let kp_json = "[[\"time_tag\",\"Kp\",\"a_running\",\"station_count\"],[\"2026-12-29 09:00:00\",\"2.00\",\"7\",\"8\"],[\"2026-12-29 12:00:00\",\"5.33\",\"52\",\"8\"]]"
+    let kp = parse_swpc_kp(kp_json)
+    assert kp.is_some()
+    if kp is .Some(k) {
+        assert k.scale == "G1"
+        assert k.series.len() == 2u64
+    }
+
+    let xr_json = "[{\"time_tag\":\"2026-12-29T16:00:00Z\",\"flux\":3.5e-6,\"energy\":\"0.1-0.8nm\"},{\"time_tag\":\"2026-12-29T16:00:00Z\",\"flux\":1.0e-7,\"energy\":\"0.05-0.4nm\"}]"
+    let xr = parse_swpc_xray(xr_json)
+    assert xr.is_some()
+    if xr is .Some(x) {
+        assert x.flare_class == "C3.5"
+        assert x.energy_band == "0.1-0.8nm"
+    }
+
+    let al_json = "[{\"product_id\":\"K04W\",\"issue_datetime\":\"2026-12-29 14:12:00\",\"message\":\"Space Weather Message Code: WARK04\\nWARNING: Geomagnetic K-index of 4 expected\"}]"
+    let alerts = parse_swpc_alerts(al_json, 15u64)
+    assert alerts.len() == 1u64
+    assert alerts[0u64].severity == "warning"
+    assert alerts[0u64].summary.starts_with("WARNING:")
+
+    assert parse_swpc_solar_wind("invalid").is_none()
+    assert parse_swpc_kp("invalid").is_none()
+    assert parse_swpc_xray("invalid").is_none()
+}
+
+test "satnogs transmitter filtering by norad and alive" {
+    let raw = "[{\"uuid\":\"u1\",\"norad_cat_id\":25544,\"description\":\"FM Voice\",\"alive\":true,\"type\":\"Transceiver\",\"downlink_low\":437800000,\"mode\":\"FM\",\"status\":\"active\"},{\"uuid\":\"u2\",\"norad_cat_id\":25544,\"description\":\"Dead beacon\",\"alive\":false,\"type\":\"Transmitter\",\"status\":\"inactive\"},{\"uuid\":\"u3\",\"norad_cat_id\":48274,\"description\":\"Other\",\"alive\":true,\"type\":\"Transmitter\",\"status\":\"active\"}]"
+    let filtered = parse_satnogs_transmitters(raw, .Some(25544u64), true, 10u64, "2026-12-29T16:00:00Z", 3600u64)
+    assert filtered.status == "ok"
+    assert filtered.returned_count == 1u64
+    assert filtered.transmitters[0u64].uuid == "u1"
+}
+
+test "firms csv parsing handles valid header-only and bad numeric rows" {
+    let csv = "latitude,longitude,bright_ti4,scan,track,acq_date,acq_time,satellite,confidence,version,bright_ti5,frp,daynight\n37.5,-120.2,340.5,0.4,0.4,2026-12-29,1415,N,h,2.0NRT,295.1,42.3,D\nbad,row,here\n"
+    let parsed = parse_firms_csv(csv, "world", 250u64, "2026-12-29T16:00:00Z", 1800u64)
+    assert parsed.status == "ok"
+    assert parsed.hotspots.len() == 1u64
+    assert parsed.hotspots[0u64].confidence == "high"
+    assert parsed.hotspots[0u64].satellite == "N"
+
+    let header_only = "latitude,longitude,bright_ti4,scan,track,acq_date,acq_time,satellite,confidence,version,bright_ti5,frp,daynight\n"
+    let empty = parse_firms_csv(header_only, "world", 250u64, "2026-12-29T16:00:00Z", 1800u64)
+    assert empty.status == "ok"
+    assert empty.hotspots.is_empty()
+
+    let api_err_csv = "Invalid MAP_KEY provided\n"
+    let bad_hdr = parse_firms_csv(api_err_csv, "world", 250u64, "2026-12-29T16:00:00Z", 1800u64)
+    assert bad_hdr.status == "error"
+    assert bad_hdr.hotspots.is_empty()
+}
+
+test "mark_swpc_stale_json marks status stale and attaches error" {
+    let ok_json = "{\"status\":\"ok\",\"source\":\"noaa_swpc\",\"last_updated\":\"2026-12-29T16:00:00Z\",\"cache_ttl_seconds\":120,\"error\":null,\"solar_wind\":null,\"kp_index\":null,\"xray_flux\":null,\"alerts\":[],\"subfeed_errors\":{\"solar_wind\":null,\"kp_index\":null,\"xray_flux\":null,\"alerts\":null}}"
+    let stale_json = mark_swpc_stale_json(ok_json, "All NOAA SWPC sub-feeds failed.")
+    assert stale_json.contains("\"status\":\"stale\"")
+    assert stale_json.contains("All NOAA SWPC sub-feeds failed.")
+}
+
+test "parse_satnogs_satellite extracts country and sanitizes http website" {
+    let raw = "[{\"norad_cat_id\":25544,\"name\":\"ISS\",\"names\":\"ZARYA\",\"countries\":\"RU,US\",\"operator\":\"None\",\"status\":\"in orbit\",\"launched\":\"1998-11-20T00:00:00Z\",\"website\":\"https://www.nasa.gov/\"}]"
+    let prof = parse_satnogs_satellite(raw, 25544u64)
+    assert prof.status == "ok"
+    assert prof.countries == .Some("RU,US")
+    assert prof.operator.is_none()
+    assert prof.website == .Some("https://www.nasa.gov/")
+
+    let http_raw = "[{\"norad_cat_id\":48274,\"name\":\"CSS\",\"countries\":\"CN\",\"operator\":\"CNSA\",\"website\":\"http://insecure.example/\"}]"
+    let prof2 = parse_satnogs_satellite(http_raw, 48274u64)
+    assert prof2.status == "ok"
+    assert prof2.countries == .Some("CN")
+    assert prof2.operator == .Some("CNSA")
+    assert prof2.website.is_none()
+
+    let missing = parse_satnogs_satellite("[]", 99999u64)
+    assert missing.status == "not_found"
+}

@@ -1,0 +1,225 @@
+namespace orbital_pulse
+
+pub const UPSTREAM_TRANSPORT_NAME: str = "curl_allowlisted"
+const CURL_BINARY: str = "/usr/bin/curl"
+const MAX_ERR_DETAIL_BYTES: u64 = 256u64
+
+pub struct UpstreamResponse {
+    pub ok: bool,
+    pub body: Vec<u8>,
+    pub error: str,
+    pub timed_out: bool,
+    pub too_large: bool,
+}
+
+priv fn fail_response(msg: str, timed_out: bool, too_large: bool) -> UpstreamResponse {
+    UpstreamResponse {
+        ok: false,
+        body: Vec.new(),
+        error: msg.clone(),
+        timed_out: timed_out,
+        too_large: too_large,
+    }
+}
+
+priv fn cap_text_bytes(s: str, max_bytes: u64) -> str {
+    if s.len() <= max_bytes {
+        return s.clone()
+    }
+    let end = s.floor_char_boundary(max_bytes)
+    s[0u64..end].clone()
+}
+
+priv fn sanitize_err_text(raw: [u8], secrets: [str], fallback: str) -> str {
+    let text = match (try { std.text.from_utf8_slice(raw)? }) {
+        .Ok(s) => s.trim(),
+        .Err(_) => fallback,
+    }
+    let chosen = if text.is_empty() { fallback } else { text }
+    let redacted = redact_secrets(chosen, secrets)
+    cap_text_bytes(redacted, MAX_ERR_DETAIL_BYTES)
+}
+
+priv fn map_curl_exit(code: u8, stderr_raw: [u8], secrets: [str]) -> UpstreamResponse {
+    if code == 28u8 {
+        fail_response("Upstream request timed out.", true, false)
+    } else if code == 63u8 {
+        fail_response("Upstream response exceeded max allowed bytes.", false, true)
+    } else {
+        let detail = sanitize_err_text(
+            stderr_raw,
+            secrets,
+            "Upstream HTTP request failed.",
+        )
+        fail_response("Upstream fetch failed (exit ${code}): ${detail}", false, false)
+    }
+}
+
+priv fn add_common_curl_args(mut cmd: std.sys.Command, max_bytes: u64) {
+    // `-q` MUST be first to disable ~/.curlrc user configuration files.
+    std.sys.arg(mut cmd, "-q")
+    std.sys.arg(mut cmd, "--silent")
+    std.sys.arg(mut cmd, "--show-error")
+    std.sys.arg(mut cmd, "--fail")
+    std.sys.arg(mut cmd, "--proto")
+    std.sys.arg(mut cmd, "=https")
+    std.sys.arg(mut cmd, "--proto-redir")
+    std.sys.arg(mut cmd, "=https")
+    std.sys.arg(mut cmd, "--tlsv1.2")
+    std.sys.arg(mut cmd, "--connect-timeout")
+    std.sys.arg(mut cmd, "${UPSTREAM_CONNECT_TIMEOUT_S}")
+    std.sys.arg(mut cmd, "--max-time")
+    std.sys.arg(mut cmd, "${UPSTREAM_TOTAL_TIMEOUT_S}")
+    std.sys.arg(mut cmd, "--max-filesize")
+    std.sys.arg(mut cmd, "${max_bytes}")
+    std.sys.arg(mut cmd, "--user-agent")
+    std.sys.arg(mut cmd, "orbital-pulse/0.1")
+}
+
+/// Fetches an allowlisted HTTPS URL via `/usr/bin/curl` using a strict argument array.
+/// Never uses a shell, disables `~/.curlrc` (`-q`), never follows blind redirects (`-L` omitted),
+/// pins TLS 1.2+ and `--proto-redir =https`, enforces explicit timeouts and max byte size,
+/// and redacts configured secrets.
+pub fn fetch_https_bytes(
+    url: str,
+    max_bytes: u64,
+    secrets: [str],
+) -> UpstreamResponse needs { std.sys.Process } {
+    if !is_allowed_upstream_url(url) {
+        return fail_response("Blocked upstream URL outside host allowlist.", false, false)
+    }
+    let cmd = std.sys.command(CURL_BINARY)
+    add_common_curl_args(mut cmd, max_bytes)
+    std.sys.arg(mut cmd, "--")
+    std.sys.arg(mut cmd, url)
+    // Add 2s headroom over curl --max-time so curl reports cleanly before kill.
+    std.sys.timeout(mut cmd, (UPSTREAM_TOTAL_TIMEOUT_S + 2u64) * 1000000000u64)
+
+    match (try { std.sys.run_bytes(cmd, max_bytes)? }) {
+        .Ok(out) => {
+            if out.timed_out {
+                return fail_response("Upstream request timed out.", true, false)
+            }
+            if out.truncated {
+                return fail_response("Upstream response exceeded max allowed bytes.", false, true)
+            }
+            match out.status {
+                .Code { code: 0u8 } => UpstreamResponse {
+                    ok: true,
+                    body: move out.stdout,
+                    error: "",
+                    timed_out: false,
+                    too_large: false,
+                },
+                .Code { code } => map_curl_exit(code, out.stderr.view_of(), secrets),
+                _ => fail_response("Upstream fetch terminated unexpectedly.", false, false),
+            }
+        }
+        .Err(_) => fail_response("Failed to execute curl upstream client.", false, false),
+    }
+}
+
+/// Fetches a secret-bearing allowlisted HTTPS URL by passing the URL via curl stdin (`-K -`)
+/// so API keys never appear in process argv listings (`ps`). Uses explicit read deadline via `read_within`.
+pub fn fetch_https_bytes_secret_url(
+    url: str,
+    max_bytes: u64,
+    secrets: [str],
+) -> UpstreamResponse needs { std.sys.Process, std.sys.Clock } {
+    if !is_allowed_upstream_url(url) {
+        return fail_response("Blocked upstream URL outside host allowlist.", false, false)
+    }
+    let escaped_url = url.replace("\\", "\\\\").replace("\"", "\\\"")
+    let cfg_text = "url = \"${escaped_url}\"\n"
+
+    let cmd = std.sys.command(CURL_BINARY)
+    add_common_curl_args(mut cmd, max_bytes)
+    std.sys.arg(mut cmd, "-K")
+    std.sys.arg(mut cmd, "-")
+    let total_budget_ns = (UPSTREAM_TOTAL_TIMEOUT_S + 2u64) * 1000000000u64
+    std.sys.timeout(mut cmd, total_budget_ns)
+
+    let child = match (try { std.sys.spawn_stdin(cmd)? }) {
+        .Ok(c) => c,
+        .Err(_) => return fail_response("Failed to spawn curl stdin client.", false, false),
+    }
+
+    let cfg_bytes = std.bytes.of_str(cfg_text)
+    let write_res = try { child.write_all(cfg_bytes.view_of())? }
+    child.close_stdin()
+    if write_res.is_err() {
+        child.abort()
+        return fail_response("Failed to write curl configuration.", false, false)
+    }
+
+    let deadline_ns = std.sys.Clock.now() + total_budget_ns
+    let stdout_buf = std.bytes.Bytes.new()
+    let too_large = false
+    let timed_out = false
+    while true {
+        let now_ns = std.sys.Clock.now()
+        if now_ns >= deadline_ns {
+            timed_out = true
+            break
+        }
+        let remaining_ns = deadline_ns - now_ns
+        match (try { child.read_within(mut stdout_buf, remaining_ns)? }) {
+            .Ok(0u64) => break,
+            .Ok(_) => {
+                if stdout_buf.len() > max_bytes {
+                    too_large = true
+                    break
+                }
+            }
+            .Err(err) => {
+                if err.kind == .TimedOut {
+                    timed_out = true
+                }
+                break
+            }
+        }
+    }
+    if timed_out {
+        child.abort()
+        return fail_response("Upstream request timed out.", true, false)
+    }
+    if too_large {
+        child.abort()
+        return fail_response("Upstream response exceeded max allowed bytes.", false, true)
+    }
+
+    match (try { child.close()? }) {
+        .Ok(out) => {
+            match out.status {
+                .Code { code: 0u8 } => UpstreamResponse {
+                    ok: true,
+                    body: stdout_buf.into_vec(),
+                    error: "",
+                    timed_out: false,
+                    too_large: false,
+                },
+                .Code { code } => {
+                    let err_bytes = std.bytes.of_str(out.stderr)
+                    map_curl_exit(code, err_bytes.view_of(), secrets)
+                }
+                _ => fail_response("Secret-bearing upstream fetch terminated unexpectedly.", false, false),
+            }
+        }
+        .Err(_) => fail_response("Curl process did not exit cleanly.", false, false),
+    }
+}
+
+pub fn fetch_https_text(
+    url: str,
+    max_bytes: u64,
+    secrets: [str],
+) -> Result<str, str> needs { std.sys.Process } {
+    let resp = fetch_https_bytes(url, max_bytes, secrets)
+    if !resp.ok {
+        return .Err(resp.error)
+    }
+    match (try { std.text.from_utf8_slice(resp.body.view_of())? }) {
+        .Ok(s) => .Ok(s),
+        .Err(_) => .Err("Upstream response was not valid UTF-8 text."),
+    }
+}

@@ -1,0 +1,269 @@
+namespace orbital_pulse
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct ApiErrorBody {
+    pub code: str,
+    pub message: str,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct ApiErrorEnvelope {
+    pub error: ApiErrorBody,
+}
+
+@derive(std.Json)
+pub struct HealthResponse {
+    pub status: str,
+    pub service: str,
+    pub version: str,
+    pub runtime: str,
+    pub upstream_transport: str,
+    pub sse_mode: str,
+    pub bind: str,
+    pub uptime_seconds: u64,
+    pub now_utc: str,
+    pub earth_refresh_seconds: u64,
+    pub cache_entries: u64,
+    pub cache_bytes: u64,
+    pub security_note: str,
+}
+
+@derive(std.Json)
+pub struct FeedStatusItem {
+    pub id: str,
+    pub name: str,
+    pub tier: str,
+    pub required_env: Vec<str>,
+    pub status: str,
+    pub configured: bool,
+    pub last_updated: Option<str>,
+    pub next_refresh_utc: Option<str>,
+    pub ttl_seconds: u64,
+    pub item_count: u64,
+    pub error: Option<str>,
+}
+
+@derive(std.Json)
+pub struct FeedsStatusResponse {
+    pub now_utc: str,
+    pub feeds: Vec<FeedStatusItem>,
+}
+
+@derive(std.Json)
+pub struct SolarWind {
+    pub time_tag: str,
+    pub density_p_cm3: Option<f64>,
+    pub speed_km_s: Option<f64>,
+    pub temperature_k: Option<f64>,
+}
+
+@derive(std.Json)
+pub struct KpPoint {
+    pub time_tag: str,
+    pub kp: f64,
+}
+
+@derive(std.Json)
+pub struct KpIndex {
+    pub time_tag: str,
+    pub kp: f64,
+    pub scale: str,
+    pub series: Vec<KpPoint>,
+}
+
+@derive(std.Json)
+pub struct XrayFlux {
+    pub time_tag: str,
+    pub flux_wm2: f64,
+    pub flare_class: str,
+    pub energy_band: str,
+}
+
+@derive(std.Json)
+pub struct SwpcAlert {
+    pub product_id: str,
+    pub issue_datetime: str,
+    pub severity: str,
+    pub summary: str,
+}
+
+@derive(std.Json)
+pub struct SubfeedErrors {
+    pub solar_wind: Option<str>,
+    pub kp_index: Option<str>,
+    pub xray_flux: Option<str>,
+    pub alerts: Option<str>,
+}
+
+@derive(std.Json)
+pub struct SpaceWeatherResponse {
+    pub status: str,
+    pub source: str,
+    pub last_updated: Option<str>,
+    pub cache_ttl_seconds: u64,
+    pub error: Option<str>,
+    pub solar_wind: Option<SolarWind>,
+    pub kp_index: Option<KpIndex>,
+    pub xray_flux: Option<XrayFlux>,
+    pub alerts: Vec<SwpcAlert>,
+    pub subfeed_errors: SubfeedErrors,
+}
+
+@derive(std.Json)
+pub struct Satellite {
+    pub norad_cat_id: u64,
+    pub object_name: str,
+    pub object_id: str,
+    pub epoch: str,
+    pub mean_motion: f64,
+    pub eccentricity: f64,
+    pub inclination: f64,
+    pub ra_of_asc_node: f64,
+    pub arg_of_pericenter: f64,
+    pub mean_anomaly: f64,
+    pub bstar: f64,
+    pub mean_motion_dot: f64,
+    pub mean_motion_ddot: f64,
+    pub rev_at_epoch: u64,
+    pub element_set_no: u64,
+    pub ephemeris_type: u64,
+    pub classification_type: str,
+}
+
+@derive(std.Json)
+pub struct SatellitesResponse {
+    pub status: str,
+    pub source: str,
+    pub group: str,
+    pub last_updated: Option<str>,
+    pub cache_ttl_seconds: u64,
+    pub total_available: u64,
+    pub returned_count: u64,
+    pub truncated: bool,
+    pub error: Option<str>,
+    pub satellites: Vec<Satellite>,
+}
+
+@derive(std.Json)
+pub struct Transmitter {
+    pub uuid: str,
+    pub norad_cat_id: u64,
+    pub description: str,
+    pub alive: bool,
+    pub tx_type: str,
+    pub downlink_low_hz: Option<u64>,
+    pub downlink_high_hz: Option<u64>,
+    pub uplink_low_hz: Option<u64>,
+    pub mode: Option<str>,
+    pub baud: Option<f64>,
+    pub status: str,
+}
+
+@derive(std.Json)
+pub struct TransmittersResponse {
+    pub status: str,
+    pub source: str,
+    pub last_updated: Option<str>,
+    pub cache_ttl_seconds: u64,
+    pub returned_count: u64,
+    pub error: Option<str>,
+    pub transmitters: Vec<Transmitter>,
+}
+
+@derive(std.Json)
+pub struct SatelliteProfileResponse {
+    pub status: str,
+    pub source: str,
+    pub norad_cat_id: u64,
+    pub name: Option<str>,
+    pub alt_names: Option<str>,
+    pub countries: Option<str>,
+    pub operator: Option<str>,
+    pub sat_status: Option<str>,
+    pub launched: Option<str>,
+    pub website: Option<str>,
+    pub error: Option<str>,
+}
+
+@derive(std.Json)
+pub struct FireHotspot {
+    pub lat: f64,
+    pub lon: f64,
+    pub brightness: f64,
+    pub frp: f64,
+    pub confidence: str,
+    pub acq_date: str,
+    pub acq_time: str,
+    pub satellite: str,
+}
+
+@derive(std.Json)
+pub struct WildfiresResponse {
+    pub status: str,
+    pub source: str,
+    pub last_updated: Option<str>,
+    pub cache_ttl_seconds: u64,
+    pub required_env: Vec<str>,
+    pub error: Option<str>,
+    pub r#region: str,
+    pub hotspots: Vec<FireHotspot>,
+}
+
+@derive(std.Json)
+pub struct EarthLayerInfo {
+    pub id: str,
+    pub label: str,
+    pub kind: str,
+    pub proxy_url: str,
+    pub attribution: str,
+    pub update_cadence: str,
+    pub transparent: bool,
+}
+
+@derive(std.Json)
+pub struct GoesPreviewInfo {
+    pub id: str,
+    pub label: str,
+    pub proxy_url: str,
+    pub hd_proxy_url: str,
+    pub attribution: str,
+    pub update_cadence: str,
+}
+
+@derive(std.Json)
+pub struct EarthConfigResponse {
+    pub refresh_interval_seconds: u64,
+    pub last_refresh_utc: str,
+    pub next_refresh_utc: str,
+    pub imagery_date_utc: str,
+    pub vintage_note: str,
+    pub layers: Vec<EarthLayerInfo>,
+    pub goes_previews: Vec<GoesPreviewInfo>,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct CommercialProvider {
+    pub id: str,
+    pub name: str,
+    pub access_tier: str,
+    pub category: str,
+    pub resolution_summary: str,
+    pub live_in_app: bool,
+    pub docs_url: str,
+}
+
+@derive(std.Json, std.Eq, std.Show)
+pub struct EnvKeyAdapter {
+    pub id: str,
+    pub name: str,
+    pub access_tier: str,
+    pub required_env: Vec<str>,
+    pub configured: bool,
+    pub docs_url: str,
+}
+
+@derive(std.Json)
+pub struct CatalogResponse {
+    pub commercial_providers: Vec<CommercialProvider>,
+    pub env_key_adapters: Vec<EnvKeyAdapter>,
+}

@@ -1,0 +1,245 @@
+namespace orbital_pulse
+
+pub const DEFAULT_HOST: str = "127.0.0.1"
+pub const DEFAULT_PORT: u16 = 8080u16
+pub const DEFAULT_EARTH_REFRESH_S: u64 = 1800u64
+pub const MIN_EARTH_REFRESH_S: u64 = 300u64
+pub const MAX_EARTH_REFRESH_S: u64 = 86400u64
+pub const MANUAL_REFRESH_COOLDOWN_S: u64 = 60u64
+
+pub const TTL_SWPC_S: u64 = 120u64
+pub const TTL_CELESTRAK_S: u64 = 900u64
+pub const TTL_SATNOGS_S: u64 = 3600u64
+pub const TTL_FIRMS_S: u64 = 1800u64
+
+pub const MAX_JSON_BYTES: u64 = 5242880u64
+pub const MAX_IMAGE_BYTES: u64 = 10485760u64
+pub const MIN_GIBS_IMAGE_BYTES: u64 = 15360u64
+pub const MAX_CACHE_ENTRIES: u64 = 32u64
+pub const MAX_CACHE_BYTES: u64 = 67108864u64
+pub const MAX_REQUEST_BYTES: u64 = 65536u64
+
+pub const UPSTREAM_CONNECT_TIMEOUT_S: u64 = 5u64
+pub const UPSTREAM_TOTAL_TIMEOUT_S: u64 = 15u64
+
+pub struct Config {
+    pub host: str,
+    pub port: u16,
+    pub earth_refresh_seconds: u64,
+    pub web_root: str,
+    pub host_from_env: bool,
+    pub port_from_env: bool,
+    pub refresh_from_env: bool,
+    pub web_root_from_env: bool,
+    pub firms_map_key: Option<str>,
+    pub copernicus_client_id: Option<str>,
+    pub copernicus_client_secret: Option<str>,
+    pub mosdac_user: Option<str>,
+    pub mosdac_pass: Option<str>,
+}
+
+pub fn default_config() -> Config {
+    Config {
+        host: DEFAULT_HOST,
+        port: DEFAULT_PORT,
+        earth_refresh_seconds: DEFAULT_EARTH_REFRESH_S,
+        web_root: "web",
+        host_from_env: false,
+        port_from_env: false,
+        refresh_from_env: false,
+        web_root_from_env: false,
+        firms_map_key: .None,
+        copernicus_client_id: .None,
+        copernicus_client_secret: .None,
+        mosdac_user: .None,
+        mosdac_pass: .None,
+    }
+}
+
+pub fn firms_configured(cfg: Config) -> bool {
+    match cfg.firms_map_key {
+        .Some(v) => !v.trim().is_empty(),
+        .None => false,
+    }
+}
+
+pub fn copernicus_configured(cfg: Config) -> bool {
+    let has_id = match cfg.copernicus_client_id {
+        .Some(v) => !v.trim().is_empty(),
+        .None => false,
+    }
+    let has_secret = match cfg.copernicus_client_secret {
+        .Some(v) => !v.trim().is_empty(),
+        .None => false,
+    }
+    has_id && has_secret
+}
+
+pub fn mosdac_configured(cfg: Config) -> bool {
+    let has_user = match cfg.mosdac_user {
+        .Some(v) => !v.trim().is_empty(),
+        .None => false,
+    }
+    let has_pass = match cfg.mosdac_pass {
+        .Some(v) => !v.trim().is_empty(),
+        .None => false,
+    }
+    has_user && has_pass
+}
+
+pub fn parse_port(raw: str) -> Option<u16> {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        return .None
+    }
+    let parsed: Option<u64> = try { std.num.parse_u64(trimmed)? }
+    match parsed {
+        .Some(p) => {
+            if p >= 1u64 && p <= 65535u64 {
+                .Some(p.to_u16())
+            } else {
+                .None
+            }
+        }
+        .None => .None,
+    }
+}
+
+pub fn parse_earth_refresh(raw: str) -> u64 {
+    let trimmed = raw.trim()
+    if trimmed.is_empty() {
+        return DEFAULT_EARTH_REFRESH_S
+    }
+    let parsed: Option<u64> = try { std.num.parse_u64(trimmed)? }
+    match parsed {
+        .Some(v) => std.num.clamp(v, MIN_EARTH_REFRESH_S, MAX_EARTH_REFRESH_S),
+        .None => DEFAULT_EARTH_REFRESH_S,
+    }
+}
+
+fn non_empty_env(name: str) -> Option<str> needs { std.sys.Env } {
+    match std.sys.Env.var(name) {
+        .Some(v) => {
+            let t = v.trim()
+            if t.is_empty() {
+                .None
+            } else {
+                .Some(t)
+            }
+        }
+        .None => .None,
+    }
+}
+
+pub fn load_config() -> Config needs { std.sys.Env } {
+    let cfg = default_config()
+    if non_empty_env("HOST") is .Some(h) {
+        cfg.host = h
+        cfg.host_from_env = true
+    }
+    if non_empty_env("PORT") is .Some(raw) {
+        if parse_port(raw) is .Some(p) {
+            cfg.port = p
+            cfg.port_from_env = true
+        }
+    }
+    if non_empty_env("EARTH_REFRESH_SECONDS") is .Some(raw) {
+        cfg.earth_refresh_seconds = parse_earth_refresh(raw)
+        cfg.refresh_from_env = true
+    }
+    if non_empty_env("WEB_ROOT") is .Some(w) {
+        if w != "/" {
+            cfg.web_root = w
+            cfg.web_root_from_env = true
+        }
+    }
+    cfg.firms_map_key = non_empty_env("FIRMS_MAP_KEY")
+    cfg.copernicus_client_id = non_empty_env("COPERNICUS_CLIENT_ID")
+    cfg.copernicus_client_secret = non_empty_env("COPERNICUS_CLIENT_SECRET")
+    cfg.mosdac_user = non_empty_env("MOSDAC_USER")
+    cfg.mosdac_pass = non_empty_env("MOSDAC_PASS")
+    cfg
+}
+
+pub fn collect_secrets(cfg: Config) -> Vec<str> {
+    let out: Vec<str> = Vec.new()
+    if cfg.firms_map_key is .Some(v) {
+        let t = v.trim()
+        if !t.is_empty() {
+            out.push(t)
+        }
+    }
+    if cfg.copernicus_client_secret is .Some(v) {
+        let t = v.trim()
+        if !t.is_empty() {
+            out.push(t)
+        }
+    }
+    if cfg.mosdac_pass is .Some(v) {
+        let t = v.trim()
+        if !t.is_empty() {
+            out.push(t)
+        }
+    }
+    out
+}
+
+/// Parses key=value lines from a .env file into a map without executing shell code.
+pub fn parse_dotenv_line(line: str) -> Option<(str, str)> {
+    let trimmed = line.trim()
+    if trimmed.is_empty() || trimmed.starts_with("#") {
+        return .None
+    }
+    match (try { trimmed.find("=")? }) {
+        .Ok(idx) => {
+            let key = trimmed[0u64..idx].trim()
+            if key.is_empty() {
+                return .None
+            }
+            let raw_val = trimmed[idx + 1u64..trimmed.len()].trim()
+            let val = if raw_val.len() >= 2u64
+                && ((raw_val.starts_with("\"") && raw_val.ends_with("\""))
+                    || (raw_val.starts_with("'") && raw_val.ends_with("'")))
+            {
+                raw_val[1u64..raw_val.len() - 1u64].clone()
+            } else {
+                raw_val.clone()
+            }
+            .Some((key.clone(), val))
+        }
+        .Err(_) => .None,
+    }
+}
+
+pub fn apply_dotenv_text(mut cfg: Config, content: str) {
+    let lines = content.lines()
+    for line in lines {
+        if parse_dotenv_line(line) is .Some((k, v)) {
+            let vt = v.trim()
+            if vt.is_empty() {
+                continue
+            }
+            if k == "HOST" && !cfg.host_from_env {
+                cfg.host = vt
+            } else if k == "PORT" && !cfg.port_from_env {
+                if parse_port(vt) is .Some(p) {
+                    cfg.port = p
+                }
+            } else if k == "EARTH_REFRESH_SECONDS" && !cfg.refresh_from_env {
+                cfg.earth_refresh_seconds = parse_earth_refresh(vt)
+            } else if k == "WEB_ROOT" && !cfg.web_root_from_env && vt != "/" {
+                cfg.web_root = vt
+            } else if k == "FIRMS_MAP_KEY" && cfg.firms_map_key.is_none() {
+                cfg.firms_map_key = .Some(vt)
+            } else if k == "COPERNICUS_CLIENT_ID" && cfg.copernicus_client_id.is_none() {
+                cfg.copernicus_client_id = .Some(vt)
+            } else if k == "COPERNICUS_CLIENT_SECRET" && cfg.copernicus_client_secret.is_none() {
+                cfg.copernicus_client_secret = .Some(vt)
+            } else if k == "MOSDAC_USER" && cfg.mosdac_user.is_none() {
+                cfg.mosdac_user = .Some(vt)
+            } else if k == "MOSDAC_PASS" && cfg.mosdac_pass.is_none() {
+                cfg.mosdac_pass = .Some(vt)
+            }
+        }
+    }
+}

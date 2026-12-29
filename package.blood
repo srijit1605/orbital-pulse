@@ -1,0 +1,6 @@
+Package {
+    name: "orbital_pulse"
+    version: "0.1.0"
+    entry: "orbital_pulse.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Scheduler, .Stdio]
+}

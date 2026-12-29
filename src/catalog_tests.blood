@@ -1,0 +1,49 @@
+namespace orbital_pulse
+
+test "all six commercial providers are paid_enterprise and never mocked live" {
+    let providers = build_commercial_providers()
+    assert providers.len() == 6u64
+    for p in providers {
+        assert p.access_tier == "paid_enterprise"
+        assert !p.live_in_app
+        assert p.docs_url.starts_with("https://")
+    }
+}
+
+test "env key adapters report unconfigured when keys are absent" {
+    let cfg = default_config()
+    let adapters = build_env_key_adapters(cfg)
+    assert adapters.len() == 3u64
+    for a in adapters {
+        assert !a.configured
+    }
+
+    let cache = default_cache_store()
+    let status = build_feeds_status(cfg, cache, 1767225600u64)
+    let saw_firms = false
+    for f in status.feeds {
+        if f.id == "nasa_firms" {
+            saw_firms = true
+            assert f.status == "unconfigured"
+            assert !f.configured
+        }
+    }
+    assert saw_firms
+}
+
+test "env key adapters detect configured credentials" {
+    let cfg = default_config()
+    cfg.firms_map_key = .Some("test-key")
+    cfg.copernicus_client_id = .Some("cid")
+    cfg.copernicus_client_secret = .Some("csec")
+    assert firms_configured(cfg)
+    assert copernicus_configured(cfg)
+    assert !mosdac_configured(cfg)
+}
+
+test "earth config lists 4 globe layers and 3 goes previews" {
+    let ec = build_earth_config_response(1800u64, "2026-12-29T16:00:00Z", "2026-12-29T16:30:00Z", "2026-12-29")
+    assert ec.refresh_interval_seconds == 1800u64
+    assert ec.layers.len() == 4u64
+    assert ec.goes_previews.len() == 3u64
+}

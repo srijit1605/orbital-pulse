@@ -1,0 +1,754 @@
+namespace orbital_pulse
+
+pub fn timestamp_from_epoch_s(epoch_s: u64) -> std.time.Timestamp {
+    std.time.Timestamp { ns: epoch_s.to_i64() * 1000000000i64 }
+}
+
+pub fn utc_iso_from_epoch_s(epoch_s: u64) -> str {
+    let dt = std.time.utc(timestamp_from_epoch_s(epoch_s))
+    std.time.format_datetime_utc(dt)
+}
+
+fn push_two_digits(mut b: std.bytes.Bytes, v: u64) {
+    if v < 10u64 {
+        b.push_byte(48u8)
+    }
+    b.push_u64(v)
+}
+
+pub fn format_date_ymd(d: std.time.Date) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_i64(d.year.to_i64())
+    b.push_byte(45u8)
+    push_two_digits(mut b, d.month.to_u64())
+    b.push_byte(45u8)
+    push_two_digits(mut b, d.day.to_u64())
+    match (try { b.into_str()? }) {
+        .Ok(s) => s,
+        .Err(_) => "1970-01-01",
+    }
+}
+
+pub fn utc_date_from_epoch_s(epoch_s: u64) -> str {
+    let dt = std.time.utc(timestamp_from_epoch_s(epoch_s))
+    format_date_ymd(dt.date)
+}
+
+pub fn utc_yesterday_date_from_epoch_s(epoch_s: u64) -> str {
+    let dt = std.time.utc(timestamp_from_epoch_s(epoch_s))
+    let prev = std.time.add_days(dt.date, -1i64)
+    format_date_ymd(prev)
+}
+
+pub fn kp_to_g_scale(kp: f64) -> str {
+    if kp >= 9.0 {
+        "G5"
+    } else if kp >= 8.0 {
+        "G4"
+    } else if kp >= 7.0 {
+        "G3"
+    } else if kp >= 6.0 {
+        "G2"
+    } else if kp >= 5.0 {
+        "G1"
+    } else {
+        "G0"
+    }
+}
+
+pub fn format_one_decimal(v: f64) -> str {
+    if !std.f64.is_finite(v) || v < 0.0 {
+        return "0.0"
+    }
+    let clamped = std.f64.clamp(v, 0.0, 1.0e9)
+    let scaled = (clamped * 10.0 + 0.5).to_i64()
+    let safe = if scaled < 0i64 { 0i64 } else { scaled }
+    let whole = safe / 10i64
+    let frac = safe % 10i64
+    "${whole}.${frac}"
+}
+
+pub fn flux_to_flare_class(flux: f64) -> str {
+    if flux >= 1.0e-4 {
+        let m = flux / 1.0e-4
+        "X${format_one_decimal(m)}"
+    } else if flux >= 1.0e-5 {
+        let m = flux / 1.0e-5
+        "M${format_one_decimal(m)}"
+    } else if flux >= 1.0e-6 {
+        let m = flux / 1.0e-6
+        "C${format_one_decimal(m)}"
+    } else if flux >= 1.0e-7 {
+        let m = flux / 1.0e-7
+        "B${format_one_decimal(m)}"
+    } else if flux >= 1.0e-8 {
+        let m = flux / 1.0e-8
+        "A${format_one_decimal(m)}"
+    } else {
+        "A0.0"
+    }
+}
+
+fn cursor_opt_f64_or_str(c: std.json.Cursor) -> Option<f64> {
+    match (try { c.as_f64()? }) {
+        .Ok(v) => .Some(v),
+        .Err(_) => {
+            match (try { c.as_str()? }) {
+                .Ok(s) => {
+                    let t = s.trim()
+                    if t.is_empty() || t == "null" {
+                        .None
+                    } else {
+                        match (try { std.num.parse_f64(t)? }) {
+                            .Ok(v) => .Some(v),
+                            .Err(_) => .None,
+                        }
+                    }
+                }
+                .Err(_) => .None,
+            }
+        }
+    }
+}
+
+fn cursor_opt_str_safe(c: std.json.Cursor) -> Option<str> {
+    match (try { c.as_str()? }) {
+        .Ok(s) => .Some(s),
+        .Err(_) => .None,
+    }
+}
+
+/// Parses CelesTrak GP JSON array and enforces bounded limit with truncation metadata.
+pub fn parse_celestrak_gp(
+    raw: str,
+    group: str,
+    limit: u64,
+    now_iso: str,
+    ttl_s: u64,
+) -> SatellitesResponse {
+    let sats: Vec<Satellite> = Vec.new()
+    let total: u64 = 0u64
+    let bytes = std.bytes.of_str(raw)
+    let cur = std.json.Cursor.new(bytes.view_of())
+
+    let parse_res: Result<(), std.json.Bad> = try {
+        while (cur.next_elem()?) is .Some(elem) {
+            total = total + 1u64
+            if sats.len() >= limit {
+                continue
+            }
+            let norad_opt = elem.opt_u64("NORAD_CAT_ID")?
+            let name_opt = elem.opt_str("OBJECT_NAME")?
+            let epoch_opt = elem.opt_str("EPOCH")?
+            if norad_opt is .Some(norad) && name_opt is .Some(name) && epoch_opt is .Some(epoch) {
+                let sat = Satellite {
+                    norad_cat_id: norad,
+                    object_name: name,
+                    object_id: elem.str_or("OBJECT_ID", "")?,
+                    epoch: epoch,
+                    mean_motion: elem.f64_or("MEAN_MOTION", 0.0)?,
+                    eccentricity: elem.f64_or("ECCENTRICITY", 0.0)?,
+                    inclination: elem.f64_or("INCLINATION", 0.0)?,
+                    ra_of_asc_node: elem.f64_or("RA_OF_ASC_NODE", 0.0)?,
+                    arg_of_pericenter: elem.f64_or("ARG_OF_PERICENTER", 0.0)?,
+                    mean_anomaly: elem.f64_or("MEAN_ANOMALY", 0.0)?,
+                    bstar: elem.f64_or("BSTAR", 0.0)?,
+                    mean_motion_dot: elem.f64_or("MEAN_MOTION_DOT", 0.0)?,
+                    mean_motion_ddot: elem.f64_or("MEAN_MOTION_DDOT", 0.0)?,
+                    rev_at_epoch: elem.u64_or("REV_AT_EPOCH", 0u64)?,
+                    element_set_no: elem.u64_or("ELEMENT_SET_NO", 0u64)?,
+                    ephemeris_type: elem.u64_or("EPHEMERIS_TYPE", 0u64)?,
+                    classification_type: elem.str_or("CLASSIFICATION_TYPE", "U")?,
+                }
+                sats.push(move sat)
+            }
+        }
+    }
+
+    match parse_res {
+        .Ok(_) => {
+            let sats_len = sats.len()
+            SatellitesResponse {
+                status: "ok",
+                source: "celestrak",
+                group: group.clone(),
+                last_updated: .Some(now_iso.clone()),
+                cache_ttl_seconds: ttl_s,
+                total_available: total,
+                returned_count: sats_len,
+                truncated: total > sats_len,
+                error: .None,
+                satellites: move sats,
+            }
+        }
+        .Err(_) => SatellitesResponse {
+            status: "error",
+            source: "celestrak",
+            group: group.clone(),
+            last_updated: .None,
+            cache_ttl_seconds: ttl_s,
+            total_available: 0u64,
+            returned_count: 0u64,
+            truncated: false,
+            error: .Some("Malformed CelesTrak GP JSON payload."),
+            satellites: Vec.new(),
+        },
+    }
+}
+
+/// Parses NOAA SWPC solar-wind plasma data.
+/// Supports both live RTSW array-of-objects (`rtsw_wind_1m.json`, newest-first)
+/// and legacy `plasma-2-hour.json` array-of-arrays (header row + oldest-first).
+pub fn parse_swpc_solar_wind(raw: str) -> Option<SolarWind> {
+    let bytes = std.bytes.of_str(raw)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let latest_obj: Option<SolarWind> = .None
+    let latest_arr: Option<SolarWind> = .None
+    let row_idx: u64 = 0u64
+
+    let res: Result<(), std.json.Bad> = try {
+        while (cur.next_elem()?) is .Some(row) {
+            // Try object format first (NOAA RTSW 1m feed: newest-first).
+            if (try { row.opt_str("time_tag")? }) is .Ok(.Some(ts)) {
+                let speed = try { row.f64_or("proton_speed", -1.0)? }
+                let density = try { row.f64_or("proton_density", -1.0)? }
+                let temp = try { row.f64_or("proton_temperature", -1.0)? }
+                let speed_opt: Option<f64> = match speed {
+                    .Ok(v) => if v >= 0.0 { .Some(v) } else { .None },
+                    .Err(_) => .None,
+                }
+                let density_opt: Option<f64> = match density {
+                    .Ok(v) => if v >= 0.0 { .Some(v) } else { .None },
+                    .Err(_) => .None,
+                }
+                let temp_opt: Option<f64> = match temp {
+                    .Ok(v) => if v >= 0.0 { .Some(v) } else { .None },
+                    .Err(_) => .None,
+                }
+                if latest_obj.is_none() && (speed_opt.is_some() || density_opt.is_some()) {
+                    latest_obj = .Some(SolarWind {
+                        time_tag: ts,
+                        density_p_cm3: density_opt,
+                        speed_km_s: speed_opt,
+                        temperature_k: temp_opt,
+                    })
+                }
+                row_idx = row_idx + 1u64
+                continue
+            }
+            if row_idx == 0u64 {
+                row_idx = row_idx + 1u64
+                continue
+            }
+            row_idx = row_idx + 1u64
+            let cols_time: Option<str> = .None
+            let cols_density: Option<f64> = .None
+            let cols_speed: Option<f64> = .None
+            let cols_temp: Option<f64> = .None
+            let col_idx: u64 = 0u64
+            let row_cur = row
+            while (row_cur.next_elem()?) is .Some(cell) {
+                if col_idx == 0u64 {
+                    cols_time = cursor_opt_str_safe(cell)
+                } else if col_idx == 1u64 {
+                    cols_density = cursor_opt_f64_or_str(cell)
+                } else if col_idx == 2u64 {
+                    cols_speed = cursor_opt_f64_or_str(cell)
+                } else if col_idx == 3u64 {
+                    cols_temp = cursor_opt_f64_or_str(cell)
+                }
+                col_idx = col_idx + 1u64
+            }
+            if cols_time is .Some(ts) {
+                if cols_speed.is_some() || cols_density.is_some() {
+                    latest_arr = .Some(SolarWind {
+                        time_tag: ts,
+                        density_p_cm3: cols_density,
+                        speed_km_s: cols_speed,
+                        temperature_k: cols_temp,
+                    })
+                }
+            }
+        }
+    }
+
+    match res {
+        .Ok(_) => if latest_obj.is_some() { latest_obj } else { latest_arr },
+        .Err(_) => .None,
+    }
+}
+
+/// Parses NOAA SWPC planetary K-index data (keeps latest + up to 24 recent points).
+/// Supports both live array-of-objects (`{"time_tag","Kp"}`) and legacy array-of-arrays.
+pub fn parse_swpc_kp(raw: str) -> Option<KpIndex> {
+    let bytes = std.bytes.of_str(raw)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let all_points: Vec<KpPoint> = Vec.new()
+    let row_idx: u64 = 0u64
+
+    let res: Result<(), std.json.Bad> = try {
+        while (cur.next_elem()?) is .Some(row) {
+            if (try { row.opt_str("time_tag")? }) is .Ok(.Some(ts)) {
+                let kp_res = try { row.f64_or("Kp", -1.0)? }
+                let kp_opt: Option<f64> = match kp_res {
+                    .Ok(v) => if v >= 0.0 { .Some(v) } else { .None },
+                    .Err(_) => .None,
+                }
+                if kp_opt is .Some(kp) {
+                    all_points.push(KpPoint { time_tag: ts, kp: kp })
+                }
+                row_idx = row_idx + 1u64
+                continue
+            }
+            if row_idx == 0u64 {
+                row_idx = row_idx + 1u64
+                continue
+            }
+            row_idx = row_idx + 1u64
+            let time_opt: Option<str> = .None
+            let kp_opt: Option<f64> = .None
+            let col_idx: u64 = 0u64
+            let row_cur = row
+            while (row_cur.next_elem()?) is .Some(cell) {
+                if col_idx == 0u64 {
+                    time_opt = cursor_opt_str_safe(cell)
+                } else if col_idx == 1u64 {
+                    kp_opt = cursor_opt_f64_or_str(cell)
+                }
+                col_idx = col_idx + 1u64
+            }
+            if time_opt is .Some(ts) && kp_opt is .Some(kp) {
+                all_points.push(KpPoint { time_tag: ts, kp: kp })
+            }
+        }
+    }
+
+    match res {
+        .Ok(_) => {
+            if all_points.is_empty() {
+                return .None
+            }
+            let total = all_points.len()
+            let start = if total > 24u64 { total - 24u64 } else { 0u64 }
+            let series: Vec<KpPoint> = Vec.new()
+            let i = start
+            while i < total {
+                series.push(KpPoint {
+                    time_tag: all_points[i].time_tag.clone(),
+                    kp: all_points[i].kp,
+                })
+                i = i + 1u64
+            }
+            let last_ts = all_points[total - 1u64].time_tag.clone()
+            let last_kp = all_points[total - 1u64].kp
+            .Some(KpIndex {
+                time_tag: last_ts,
+                kp: last_kp,
+                scale: kp_to_g_scale(last_kp),
+                series: move series,
+            })
+        }
+        .Err(_) => .None,
+    }
+}
+
+/// Parses NOAA SWPC GOES primary X-ray flux JSON array (picks latest 0.1-0.8nm reading).
+pub fn parse_swpc_xray(raw: str) -> Option<XrayFlux> {
+    let bytes = std.bytes.of_str(raw)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let latest: Option<XrayFlux> = .None
+
+    let res: Result<(), std.json.Bad> = try {
+        while (cur.next_elem()?) is .Some(elem) {
+            let energy = elem.str_or("energy", "")?
+            if energy != "0.1-0.8nm" {
+                continue
+            }
+            let time_opt = elem.opt_str("time_tag")?
+            let flux_opt = elem.opt_f64("flux")?
+            if time_opt is .Some(ts) && flux_opt is .Some(flux) {
+                latest = .Some(XrayFlux {
+                    time_tag: ts,
+                    flux_wm2: flux,
+                    flare_class: flux_to_flare_class(flux),
+                    energy_band: "0.1-0.8nm",
+                })
+            }
+        }
+    }
+
+    match res {
+        .Ok(_) => latest,
+        .Err(_) => .None,
+    }
+}
+
+fn classify_alert_severity(message: str, product_id: str) -> str {
+    if message.contains("WARNING") || product_id.ends_with("W") {
+        "warning"
+    } else if message.contains("WATCH") || product_id.ends_with("A") {
+        "watch"
+    } else {
+        "info"
+    }
+}
+
+fn first_meaningful_line(msg: str) -> str {
+    let lines = msg.lines()
+    for line in lines {
+        let t = line.trim()
+        if t.starts_with("WARNING:") || t.starts_with("WATCH:") || t.starts_with("ALERT:") || t.starts_with("SUMMARY:") {
+            return t
+        }
+    }
+    for line in lines {
+        let t = line.trim()
+        if !t.is_empty() && !t.starts_with("Space Weather Message Code") && !t.starts_with("Serial Number") && !t.starts_with("Issue Time") {
+            return t
+        }
+    }
+    "Space weather bulletin"
+}
+
+/// Parses NOAA SWPC alerts JSON array and returns at most `max_items` alerts.
+pub fn parse_swpc_alerts(raw: str, max_items: u64) -> Vec<SwpcAlert> {
+    let out: Vec<SwpcAlert> = Vec.new()
+    let bytes = std.bytes.of_str(raw)
+    let cur = std.json.Cursor.new(bytes.view_of())
+
+    let res: Result<(), std.json.Bad> = try {
+        while (cur.next_elem()?) is .Some(elem) {
+            if out.len() >= max_items {
+                break
+            }
+            let pid = elem.str_or("product_id", "SWPC")?
+            let issued = elem.str_or("issue_datetime", "")?
+            let msg = elem.str_or("message", "")?
+            let severity = classify_alert_severity(msg, pid)
+            let summary = first_meaningful_line(msg)
+            out.push(SwpcAlert {
+                product_id: pid,
+                issue_datetime: issued,
+                severity: severity,
+                summary: summary,
+            })
+        }
+    }
+
+    match res {
+        .Ok(_) => out,
+        .Err(_) => Vec.new(),
+    }
+}
+
+/// Parses SatNOGS DB satellite metadata JSON (countries, operator, status, launch date, website).
+pub fn parse_satnogs_satellite(raw: str, norad_id: u64) -> SatelliteProfileResponse {
+    let bytes = std.bytes.of_str(raw)
+    let cur = std.json.Cursor.new(bytes.view_of())
+    let found: Option<SatelliteProfileResponse> = .None
+
+    let res: Result<(), std.json.Bad> = try {
+        while (cur.next_elem()?) is .Some(elem) {
+            let elem_norad = elem.u64_or("norad_cat_id", 0u64)?
+            if elem_norad == norad_id {
+                let op_opt = elem.opt_str("operator")?
+                let clean_op: Option<str> = match op_opt {
+                    .Some(s) => {
+                        let t = s.trim()
+                        if t.is_empty() || t == "None" { .None } else { .Some(t) }
+                    }
+                    .None => .None,
+                }
+                let countries_opt = elem.opt_str("countries")?
+                let clean_countries: Option<str> = match countries_opt {
+                    .Some(s) => {
+                        let t = s.trim()
+                        if t.is_empty() || t == "None" { .None } else { .Some(t) }
+                    }
+                    .None => .None,
+                }
+                let site_opt = elem.opt_str("website")?
+                let clean_site: Option<str> = match site_opt {
+                    .Some(s) => {
+                        let t = s.trim()
+                        if t.starts_with("https://") { .Some(t) } else { .None }
+                    }
+                    .None => .None,
+                }
+                found = .Some(SatelliteProfileResponse {
+                    status: "ok",
+                    source: "satnogs",
+                    norad_cat_id: norad_id,
+                    name: elem.opt_str("name")?,
+                    alt_names: elem.opt_str("names")?,
+                    countries: clean_countries,
+                    operator: clean_op,
+                    sat_status: elem.opt_str("status")?,
+                    launched: elem.opt_str("launched")?,
+                    website: clean_site,
+                    error: .None,
+                })
+                break
+            }
+        }
+    }
+
+    match res {
+        .Ok(_) => match found {
+            .Some(prof) => prof,
+            .None => SatelliteProfileResponse {
+                status: "not_found",
+                source: "satnogs",
+                norad_cat_id: norad_id,
+                name: .None,
+                alt_names: .None,
+                countries: .None,
+                operator: .None,
+                sat_status: .None,
+                launched: .None,
+                website: .None,
+                error: .None,
+            },
+        },
+        .Err(_) => SatelliteProfileResponse {
+            status: "error",
+            source: "satnogs",
+            norad_cat_id: norad_id,
+            name: .None,
+            alt_names: .None,
+            countries: .None,
+            operator: .None,
+            sat_status: .None,
+            launched: .None,
+            website: .None,
+            error: .Some("Malformed SatNOGS satellite metadata JSON."),
+        },
+    }
+}
+
+/// Parses SatNOGS DB transmitters JSON with optional NORAD ID, alive filter, and limit.
+pub fn parse_satnogs_transmitters(
+    raw: str,
+    norad_filter: Option<u64>,
+    alive_only: bool,
+    limit: u64,
+    now_iso: str,
+    ttl_s: u64,
+) -> TransmittersResponse {
+    let list: Vec<Transmitter> = Vec.new()
+    let bytes = std.bytes.of_str(raw)
+    let cur = std.json.Cursor.new(bytes.view_of())
+
+    let res: Result<(), std.json.Bad> = try {
+        while (cur.next_elem()?) is .Some(elem) {
+            if list.len() >= limit {
+                break
+            }
+            let alive = elem.bool_or("alive", false)?
+            if alive_only && !alive {
+                continue
+            }
+            let norad = elem.u64_or("norad_cat_id", 0u64)?
+            if norad_filter is .Some(target) {
+                if norad != target {
+                    continue
+                }
+            }
+            let tx = Transmitter {
+                uuid: elem.str_or("uuid", "")?,
+                norad_cat_id: norad,
+                description: elem.str_or("description", "Transmitter")?,
+                alive: alive,
+                tx_type: elem.str_or("type", "Unknown")?,
+                downlink_low_hz: elem.opt_u64("downlink_low")?,
+                downlink_high_hz: elem.opt_u64("downlink_high")?,
+                uplink_low_hz: elem.opt_u64("uplink_low")?,
+                mode: elem.opt_str("mode")?,
+                baud: elem.opt_f64("baud")?,
+                status: elem.str_or("status", "unknown")?,
+            }
+            list.push(move tx)
+        }
+    }
+
+    match res {
+        .Ok(_) => {
+            let count = list.len()
+            TransmittersResponse {
+                status: "ok",
+                source: "satnogs_db",
+                last_updated: .Some(now_iso.clone()),
+                cache_ttl_seconds: ttl_s,
+                returned_count: count,
+                error: .None,
+                transmitters: move list,
+            }
+        }
+        .Err(_) => TransmittersResponse {
+            status: "error",
+            source: "satnogs_db",
+            last_updated: .None,
+            cache_ttl_seconds: ttl_s,
+            returned_count: 0u64,
+            error: .Some("Malformed SatNOGS transmitters JSON payload."),
+            transmitters: Vec.new(),
+        },
+    }
+}
+
+fn parse_f64_safe(s: str) -> Option<f64> {
+    let t = s.trim()
+    if t.is_empty() {
+        return .None
+    }
+    match (try { std.num.parse_f64(t)? }) {
+        .Ok(v) => .Some(v),
+        .Err(_) => .None,
+    }
+}
+
+fn normalize_firms_confidence(c: str) -> str {
+    let t = c.trim()
+    if t == "h" || t == "high" {
+        "high"
+    } else if t == "l" || t == "low" {
+        "low"
+    } else {
+        "nominal"
+    }
+}
+
+/// Parses NASA FIRMS VIIRS_SNPP_NRT CSV safely; requires `latitude` and `longitude` headers.
+pub fn parse_firms_csv(
+    raw: str,
+    r#region: str,
+    limit: u64,
+    now_iso: str,
+    ttl_s: u64,
+) -> WildfiresResponse {
+    let req_env: Vec<str> = Vec.new()
+    req_env.push("FIRMS_MAP_KEY")
+    let hotspots: Vec<FireHotspot> = Vec.new()
+    let lines = raw.lines()
+    let line_idx: u64 = 0u64
+    let has_lat_col = false
+    let has_lon_col = false
+
+    let lat_col: u64 = 0u64
+    let lon_col: u64 = 1u64
+    let bright_col: u64 = 2u64
+    let date_col: u64 = 5u64
+    let time_col: u64 = 6u64
+    let sat_col: u64 = 7u64
+    let conf_col: u64 = 8u64
+    let frp_col: u64 = 12u64
+
+    for line in lines {
+        let trimmed = line.trim()
+        if trimmed.is_empty() {
+            continue
+        }
+        let cols = trimmed.split(",")
+        if line_idx == 0u64 {
+            // Require latitude & longitude columns so API error messages aren't parsed as empty success.
+            let ci: u64 = 0u64
+            while ci < cols.len() {
+                let h = cols[ci].trim()
+                if h == "latitude" {
+                    lat_col = ci
+                    has_lat_col = true
+                } else if h == "longitude" {
+                    lon_col = ci
+                    has_lon_col = true
+                } else if h == "bright_ti4" || h == "brightness" {
+                    bright_col = ci
+                } else if h == "acq_date" {
+                    date_col = ci
+                } else if h == "acq_time" {
+                    time_col = ci
+                } else if h == "satellite" {
+                    sat_col = ci
+                } else if h == "confidence" {
+                    conf_col = ci
+                } else if h == "frp" {
+                    frp_col = ci
+                }
+                ci = ci + 1u64
+            }
+            if !has_lat_col || !has_lon_col {
+                return WildfiresResponse {
+                    status: "error",
+                    source: "nasa_firms",
+                    last_updated: .None,
+                    cache_ttl_seconds: ttl_s,
+                    required_env: move req_env,
+                    error: .Some("Malformed NASA FIRMS CSV response (missing latitude/longitude header)."),
+                    r#region: r#region.clone(),
+                    hotspots: Vec.new(),
+                }
+            }
+            line_idx = 1u64
+            continue
+        }
+        line_idx = line_idx + 1u64
+        if hotspots.len() >= limit {
+            break
+        }
+        if lat_col >= cols.len() || lon_col >= cols.len() {
+            continue
+        }
+        let lat_opt = parse_f64_safe(cols[lat_col])
+        let lon_opt = parse_f64_safe(cols[lon_col])
+        if lat_opt is .Some(lat) && lon_opt is .Some(lon) {
+            if !std.f64.is_finite(lat) || !std.f64.is_finite(lon) {
+                continue
+            }
+            let brightness = if bright_col < cols.len() {
+                parse_f64_safe(cols[bright_col]) ?? 0.0
+            } else {
+                0.0
+            }
+            let frp = if frp_col < cols.len() {
+                parse_f64_safe(cols[frp_col]) ?? 0.0
+            } else {
+                0.0
+            }
+            let acq_date = if date_col < cols.len() { cols[date_col].trim() } else { "" }
+            let acq_time = if time_col < cols.len() { cols[time_col].trim() } else { "" }
+            let satellite = if sat_col < cols.len() { cols[sat_col].trim() } else { "N" }
+            let conf = if conf_col < cols.len() {
+                normalize_firms_confidence(cols[conf_col])
+            } else {
+                "nominal"
+            }
+            hotspots.push(FireHotspot {
+                lat: lat,
+                lon: lon,
+                brightness: brightness,
+                frp: frp,
+                confidence: conf,
+                acq_date: acq_date,
+                acq_time: acq_time,
+                satellite: satellite,
+            })
+        }
+    }
+
+    WildfiresResponse {
+        status: "ok",
+        source: "nasa_firms",
+        last_updated: .Some(now_iso.clone()),
+        cache_ttl_seconds: ttl_s,
+        required_env: move req_env,
+        error: .None,
+        r#region: r#region.clone(),
+        hotspots: move hotspots,
+    }
+}
+
+pub fn format_error_json(code: str, message: str) -> str {
+    let env = ApiErrorEnvelope {
+        error: ApiErrorBody { code: code.clone(), message: message.clone() },
+    }
+    std.json.encode(env)
+}

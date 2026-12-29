@@ -1,0 +1,142 @@
+namespace orbital_pulse
+
+const REQUEST_READ_DEADLINE_NS: u64 = 2000000000u64
+const REQUEST_POLL_SLEEP_NS: i64 = 10000000i64
+const MAX_DOTENV_BYTES: u64 = 65536u64
+
+fn now_epoch_seconds() -> u64 needs { std.sys.Clock } {
+    let ts = std.sys.Clock.wall()
+    if ts.ns <= 0i64 {
+        0u64
+    } else {
+        (ts.ns / 1000000000i64).to_u64()
+    }
+}
+
+priv fn send_and_shutdown(
+    fd: std.os.Fd,
+    bytes: [u8],
+) needs { std.sys.Net, std.sys.Stdio } {
+    if (try { std.sys.Net.send(fd, bytes)? }) is .Err(_) {
+        std.sys.Stdio.eprintln("WARN: failed to send HTTP response (client disconnected).")
+    }
+    if (try { std.sys.Net.shutdown_write(fd)? }) is .Err(_) {
+        std.sys.Stdio.eprintln("WARN: failed to shutdown client write half.")
+    }
+}
+
+/// Reads an HTTP request from a non-blocking socket with a strict 2s deadline
+/// so idle browser preconnect sockets can never stall the accept loop.
+priv fn read_request_with_deadline(
+    fd: std.os.Fd,
+    mut buf: std.bytes.Bytes,
+) -> bool needs { std.sys.Net, std.sys.Clock } {
+    let deadline_ns = std.sys.Clock.now() + REQUEST_READ_DEADLINE_NS
+    while buf.len() < MAX_REQUEST_BYTES {
+        let now_ns = std.sys.Clock.now()
+        if now_ns >= deadline_ns {
+            return false
+        }
+        let rem = MAX_REQUEST_BYTES - buf.len()
+        match (try { std.sys.Net.recv_upto(fd, mut buf, rem)? }) {
+            .Ok(0u64) => return !buf.is_empty(),
+            .Ok(_) => {
+                // Stop once HTTP headers end (`\r\n\r\n` or `\n\n`).
+                if (try { std.text.from_utf8_slice(buf.view_of())? }) is .Ok(text) {
+                    if text.contains("\r\n\r\n") || text.contains("\n\n") {
+                        return true
+                    }
+                }
+            }
+            .Err(err) => {
+                if err.kind == .WouldBlock {
+                    std.sys.Clock.sleep(std.time.Duration { ns: REQUEST_POLL_SLEEP_NS })
+                } else {
+                    return false
+                }
+            }
+        }
+    }
+    !buf.is_empty()
+}
+
+fn handle_client(
+    move fd: std.os.Fd,
+    cfg: Config,
+    mut cache: CacheStore,
+    started_at_s: u64,
+) needs { std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
+    defer std.sys.Net.close_quiet(move fd)
+
+    let buf = std.bytes.Bytes.with_capacity(4096u64)
+    if !read_request_with_deadline(fd, mut buf) {
+        return
+    }
+
+    // Switch back to blocking mode before writing so full responses flush cleanly.
+    if (try { std.sys.Net.set_nonblocking(fd, false)? }) is .Err(_) {
+        std.sys.Stdio.eprintln("WARN: failed to restore blocking mode on client socket.")
+    }
+
+    let req_text = match (try { buf.into_str()? }) {
+        .Ok(s) => s,
+        .Err(_) => {
+            let bad = serialize_http_response(error_response(400u16, "INVALID_PARAMETER", "Malformed UTF-8 HTTP request."))
+            send_and_shutdown(fd, bad.view_of())
+            return
+        }
+    }
+
+    let req = match parse_http_request_line(req_text) {
+        .Some(r) => r,
+        .None => {
+            let bad = serialize_http_response(error_response(400u16, "INVALID_PARAMETER", "Malformed HTTP request line."))
+            send_and_shutdown(fd, bad.view_of())
+            return
+        }
+    }
+
+    let now_s = now_epoch_seconds()
+    let resp = route_request(req, cfg, mut cache, started_at_s, now_s)
+    // Preserve accurate Content-Length header on HEAD responses while omitting body bytes.
+    let wire = serialize_http_response_mode(resp, req.method != "HEAD")
+    send_and_shutdown(fd, wire.view_of())
+}
+
+pub fn main() fails { std.sys.IoError } {
+    provide { std.sys.Host } {
+        let cfg = load_config()
+        // Optional .env loading: bounded, nofollow symlinks, non-shell parser.
+        if (try { std.sys.Fs.read_regular_bounded_nofollow(".env", MAX_DOTENV_BYTES)? }) is .Ok(env_bytes) {
+            if (try { env_bytes.into_str()? }) is .Ok(dotenv) {
+                apply_dotenv_text(mut cfg, dotenv)
+            }
+        }
+
+        if !is_loopback_host(cfg.host) {
+            std.sys.Stdio.eprintln("WARNING: HOST is set to non-loopback '${cfg.host}'. Blood 0.0.26 is pre-alpha; place behind a hardened reverse proxy for public access.")
+        }
+
+        let bind_addr = match (try { std.sys.SocketAddr.parse_ip(cfg.host, cfg.port)? }) {
+            .Ok(a) => a,
+            .Err(_) => {
+                std.sys.Stdio.eprintln("ERROR: Invalid HOST '${cfg.host}'. Falling back to 127.0.0.1.")
+                std.sys.SocketAddr.localhost(cfg.port)
+            }
+        }
+
+        let listener = std.sys.Net.listen(bind_addr, std.sys.ListenOptions { reuse_addr: true, backlog: 64 })?
+        defer std.sys.Net.close_quiet(move listener)
+
+        let started_at_s = now_epoch_seconds()
+        let cache = default_cache_store()
+        std.sys.Stdio.eprintln("ORBITAL PULSE server listening on http://${cfg.host}:${cfg.port} (transport: ${UPSTREAM_TRANSPORT_NAME}, earth refresh: ${cfg.earth_refresh_seconds}s)")
+
+        while true {
+            match (try { std.sys.Net.accept_nonblocking(listener)? }) {
+                .Ok(client_fd) => handle_client(move client_fd, cfg, mut cache, started_at_s),
+                .Err(_) => std.sys.Stdio.eprintln("WARN: accept() failed; continuing."),
+            }
+        }
+    }
+}

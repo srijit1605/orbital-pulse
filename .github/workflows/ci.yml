@@ -1,0 +1,484 @@
+# Orbital Pulse CI Pipeline
+# Hardening notes:
+# - Minimal top-level permissions (`contents: read`); no `pull_request_target`.
+# - Third-party actions are currently pinned to verified `@v4`/`@v2` major tags.
+#   For production hardening, pin every `uses:` reference to its full 40-char commit SHA
+#   (e.g., `actions/checkout@<40-char-sha> # v4`) and automate bumps via Dependabot/Renovate.
+#   (Do not hand-enter unverified SHAs; resolve them from upstream release tags.)
+# - Blood 0.0.26 is pre-alpha (unaudited TLS/crypto; intended for localhost/dev use).
+#   The upstream installer URL may change before Blood 1.0.
+# - No auto-deploy job in v1. For release rollback, re-download a prior SHA's
+#   `orbital-pulse-linux-*` artifact from the Actions workflow run history.
+
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  BLOOD_VERSION: "0.0.26"
+  # Blood Linux x86-64 defaults require Haswell/Zen+; `generic` keeps CI builds
+  # portable across heterogeneous GitHub runner VM CPU SKUs.
+  BLOOD_CPU: "generic"
+
+jobs:
+  blood-ci:
+    name: Blood Check, Lint, Test & Build
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Ensure Clang 16+ is installed
+        run: |
+          set -euo pipefail
+          install_clang=0
+          if command -v clang >/dev/null 2>&1; then
+            clang_major="$(clang --version | head -n1 | grep -oE '[0-9]+\.[0-9]+' | head -n1 | cut -d. -f1 || echo 0)"
+            if [ "${clang_major:-0}" -lt 16 ]; then
+              install_clang=1
+            fi
+          else
+            install_clang=1
+          fi
+
+          if [ "$install_clang" -eq 1 ]; then
+            sudo apt-get update
+            sudo apt-get install -y --no-install-recommends clang
+            clang_major="$(clang --version | head -n1 | grep -oE '[0-9]+\.[0-9]+' | head -n1 | cut -d. -f1 || echo 0)"
+            if [ "${clang_major:-0}" -lt 16 ]; then
+              sudo apt-get install -y --no-install-recommends clang-18
+              sudo ln -sf /usr/bin/clang-18 /usr/local/bin/clang
+            fi
+          fi
+
+          clang --version
+
+      - name: Cache Blood toolchain and compiler cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.blood/toolchains/v${{ env.BLOOD_VERSION }}
+            ~/.blood/bin
+            ~/.blood/default
+            ~/.cache/blood
+          key: blood-${{ runner.os }}-${{ runner.arch }}-v${{ env.BLOOD_VERSION }}-${{ hashFiles('package.blood', 'package.lock', 'blood.lock') }}
+          restore-keys: |
+            blood-${{ runner.os }}-${{ runner.arch }}-v${{ env.BLOOD_VERSION }}-
+
+      - name: Install Blood ${{ env.BLOOD_VERSION }}
+        env:
+          BLOOD_INSTALLER_URL: "https://blood-lang.org/install.sh"
+        run: |
+          set -euo pipefail
+          export PATH="$HOME/.blood/bin:$PATH"
+
+          if ! command -v blood >/dev/null 2>&1 || ! blood --version | grep -qF "blood ${BLOOD_VERSION}"; then
+            echo "Installing Blood ${BLOOD_VERSION} from ${BLOOD_INSTALLER_URL}"
+            echo "::notice::Blood is pre-alpha (${BLOOD_VERSION}); update BLOOD_INSTALLER_URL or mirror the release archive if upstream changes."
+            installer="$(mktemp)"
+            trap 'rm -f "$installer"' EXIT
+            case "$BLOOD_INSTALLER_URL" in
+              https://*) ;;
+              *)
+                echo "::error::BLOOD_INSTALLER_URL must use https://"
+                exit 1
+                ;;
+            esac
+            curl --fail --silent --show-error --location \
+              --proto '=https' --proto-redir '=https' --tlsv1.2 \
+              "$BLOOD_INSTALLER_URL" -o "$installer"
+
+            # Pre-alpha Blood 0.0.26 ships via a live install.sh without a published detached SHA-256.
+            # When official versioned release tarballs + checksums are tagged, set BLOOD_INSTALLER_SHA256
+            # (or switch to downloading the verified tarball directly) so any tampering fails fast.
+            if [ -n "${BLOOD_INSTALLER_SHA256:-}" ]; then
+              echo "${BLOOD_INSTALLER_SHA256}  ${installer}" | sha256sum -c -
+            else
+              echo "::warning::Blood ${BLOOD_VERSION} pre-alpha install.sh has no published detached SHA-256; pin BLOOD_INSTALLER_SHA256 once official checksums/tarballs are tagged."
+            fi
+
+            # Fail fast if download is empty or not a POSIX/bash shell script.
+            if [ ! -s "$installer" ] || ! head -n1 "$installer" | grep -qE '^#!.*([ /](sh|bash))([[:space:]]|$)'; then
+              echo "::error::Downloaded Blood installer is empty or missing a valid shell shebang."
+              exit 1
+            fi
+
+            sh "$installer"
+
+            # Pin explicitly to the required toolchain version.
+            blood toolchain install "$BLOOD_VERSION"
+            blood toolchain use "$BLOOD_VERSION"
+          fi
+
+          echo "$HOME/.blood/bin" >> "$GITHUB_PATH"
+          blood --version | grep -F "blood ${BLOOD_VERSION}"
+          blood toolchain list
+
+      - name: Prepare CI output directories
+        run: mkdir -p ci-logs bin
+
+      - name: Check (blood check)
+        run: |
+          set -euo pipefail
+          blood check 2>&1 | tee ci-logs/check.log
+
+      - name: Lint (blood lint)
+        run: |
+          set -euo pipefail
+          blood lint 2>&1 | tee ci-logs/lint.log
+
+      - name: Test (blood test --show-output)
+        run: |
+          set -euo pipefail
+          blood test --show-output 2>&1 | tee ci-logs/test.log
+
+      - name: Build (blood build orbital_pulse.main)
+        run: |
+          set -euo pipefail
+          blood build orbital_pulse.main -o ./bin/orbital-pulse 2>&1 | tee ci-logs/build.log
+          ls -lh ./bin/orbital-pulse
+
+      - name: Upload built binary artifact
+        if: success()
+        uses: actions/upload-artifact@v4
+        with:
+          name: orbital-pulse-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
+          path: bin/orbital-pulse
+          retention-days: 7
+          if-no-files-found: error
+
+      - name: Upload Blood CI diagnostic logs on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: blood-ci-logs-${{ github.run_id }}
+          path: ci-logs/
+          retention-days: 7
+          if-no-files-found: ignore
+
+  web-checks:
+    name: Web Syntax & Static Sanity Checks
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Syntax-check web/*.js (ES modules)
+        run: |
+          set -euo pipefail
+          if [ ! -d web ]; then
+            echo "::error::Expected web/ directory is missing."
+            exit 1
+          fi
+
+          shopt -s nullglob
+          js_files=(web/*.js)
+          if [ "${#js_files[@]}" -eq 0 ]; then
+            echo "::error::No JavaScript files found in web/."
+            exit 1
+          fi
+
+          for file in "${js_files[@]}"; do
+            echo "Checking syntax: ${file}"
+            # Use --input-type=module because orbital-pulse has no package.json "type": "module".
+            node --check --input-type=module < "$file"
+          done
+
+      - name: Run static sanity checks on web assets and env hygiene
+        run: |
+          set -euo pipefail
+          node - <<'EOF'
+          const fs = require("node:fs");
+          const path = require("node:path");
+          const { execFileSync } = require("node:child_process");
+
+          const errors = [];
+
+          // 1. Ensure no accidental committed .env files (only .env.example is allowed).
+          const tracked = execFileSync("git", ["ls-files"], { encoding: "utf8" })
+            .split("\n")
+            .filter(Boolean);
+
+          for (const file of tracked) {
+            const base = path.basename(file);
+            if (base === ".env" || (base.startsWith(".env.") && base !== ".env.example")) {
+              errors.push(`Forbidden env file committed: ${file}`);
+            }
+          }
+
+          // Helper to strip JS comments without corrupting string literals (e.g. "https://")
+          // while preserving original line numbers.
+          function stripJsComments(source) {
+            let out = "";
+            let i = 0;
+            while (i < source.length) {
+              const ch = source[i];
+              const next = source[i + 1];
+              if (ch === "'" || ch === '"' || ch === "`") {
+                const quote = ch;
+                out += ch;
+                i += 1;
+                while (i < source.length) {
+                  const c = source[i];
+                  out += c;
+                  i += 1;
+                  if (c === "\\" && i < source.length) {
+                    out += source[i];
+                    i += 1;
+                  } else if (c === quote) {
+                    break;
+                  }
+                }
+                continue;
+              }
+              if (ch === "/" && next === "/") {
+                while (i < source.length && source[i] !== "\n") i += 1;
+                continue;
+              }
+              if (ch === "/" && next === "*") {
+                i += 2;
+                while (i < source.length && !(source[i] === "*" && source[i + 1] === "/")) {
+                  if (source[i] === "\n") out += "\n";
+                  i += 1;
+                }
+                i += 2;
+                continue;
+              }
+              out += ch;
+              i += 1;
+            }
+            return out;
+          }
+
+          function lineOf(text, index) {
+            return text.slice(0, index).split("\n").length;
+          }
+
+          const webJsFiles = fs.readdirSync("web")
+            .filter((name) => name.endsWith(".js"))
+            .map((name) => path.join("web", name));
+
+          const safeLiteralUrlRe = /^(['"`])(?:https?:\/\/|\/|#)/i;
+          const safeSanitizerRe = /^(?:safeUrl|safeHttpsUrl|sanitizeUrl|validateSafeUrl|validateHttpsUrl|toSafeHref)\s*\(/;
+
+          for (const file of webJsFiles) {
+            const raw = fs.readFileSync(file, "utf8");
+            const code = stripJsComments(raw);
+
+            // Dynamic code execution & HTML sinks (multiline-aware).
+            for (const m of code.matchAll(/\beval\s*\(|\bnew\s+Function\s*\(/g)) {
+              errors.push(`${file}:${lineOf(code, m.index)}: disallowed dynamic code execution (eval/new Function)`);
+            }
+            for (const m of code.matchAll(/\.\s*(?:outerHTML|insertAdjacentHTML)\b|\bdocument\s*\.\s*write\s*\(/g)) {
+              errors.push(`${file}:${lineOf(code, m.index)}: disallowed unsafe HTML sink`);
+            }
+
+            // Multiline innerHTML check: allow clearing via an empty string literal only
+            // (rejects `el.innerHTML = \n html`, `el.innerHTML += ...`, `el.innerHTML = "" + x`).
+            for (const m of code.matchAll(/\.\s*innerHTML\s*\+?=\s*/g)) {
+              const rest = code.slice(m.index + m[0].length);
+              if (!/^(['"`])\1\s*(?:;|\)|\}|$|\r?\n)/.test(rest)) {
+                errors.push(`${file}:${lineOf(code, m.index)}: disallowed innerHTML assignment (use textContent / safe DOM APIs)`);
+              }
+            }
+
+            // Unsafe setAttribute sinks (allows aria-*, data-*, SVG geometry, Three.js BufferAttribute, etc.).
+            for (const m of code.matchAll(/\.\s*setAttribute\s*\(\s*(['"`])([^'"`]+)\1\s*,\s*/g)) {
+              const attr = m[2].trim().toLowerCase();
+              const rest = code.slice(m.index + m[0].length).trimStart();
+              if (/^on[a-z]+$/.test(attr) || attr === "srcdoc" || attr === "innerhtml" || attr === "outerhtml" || attr === "formaction") {
+                errors.push(`${file}:${lineOf(code, m.index)}: disallowed setAttribute('${attr}', ...) sink`);
+              } else if (attr === "href" || attr === "xlink:href") {
+                if (!safeLiteralUrlRe.test(rest) && !safeSanitizerRe.test(rest)) {
+                  errors.push(`${file}:${lineOf(code, m.index)}: unvalidated setAttribute('${attr}', ...) URL (validate https:// or use safeUrl helper)`);
+                }
+              }
+            }
+
+            // Unsafe direct .href assignments (multiline-aware).
+            for (const m of code.matchAll(/\.\s*href\s*\+?=\s*/g)) {
+              const rest = code.slice(m.index + m[0].length).trimStart();
+              if (!safeLiteralUrlRe.test(rest) && !safeSanitizerRe.test(rest)) {
+                errors.push(`${file}:${lineOf(code, m.index)}: unvalidated .href assignment (validate https:// protocol before assigning)`);
+              }
+            }
+
+            // Reject javascript: pseudo-protocol URLs and arbitrary proxy url= params.
+            for (const m of code.matchAll(/(['"`])\s*javascript\s*:/gi)) {
+              errors.push(`${file}:${lineOf(code, m.index)}: disallowed javascript: URL scheme`);
+            }
+            for (const m of code.matchAll(/\/api\/proxy\/(?:image|tile)\?[^'"`\s]*\burl=/gi)) {
+              errors.push(`${file}:${lineOf(code, m.index)}: disallowed arbitrary url= parameter on proxy endpoint`);
+            }
+          }
+
+          // 2. Scan web assets for placeholder or accidental embedded secret strings.
+          const webTextFiles = fs.readdirSync("web")
+            .filter((name) => /\.(js|html|css|json)$/i.test(name))
+            .map((name) => path.join("web", name));
+
+          const secretPatterns = [
+            { name: "placeholder secret", re: /\b(?:YOUR_API_KEY|REPLACE_ME_SECRET|CHANGE_ME_SECRET|TODO_SECRET)\b/ },
+            { name: "env key literal", re: /\b(?:FIRMS_MAP_KEY|COPERNICUS_CLIENT_SECRET|MOSDAC_PASS)\s*[:=]\s*['"][^'"]+['"]/ },
+            { name: "AWS access key", re: /\bAKIA[0-9A-Z]{16}\b/ },
+            { name: "GitHub token", re: /\b(?:ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,})\b/ },
+          ];
+
+          for (const file of webTextFiles) {
+            const lines = fs.readFileSync(file, "utf8").split("\n");
+            lines.forEach((line, idx) => {
+              for (const rule of secretPatterns) {
+                if (rule.re.test(line)) {
+                  errors.push(`${file}:${idx + 1}: potential ${rule.name} detected (value redacted)`);
+                }
+              }
+            });
+          }
+
+          if (errors.length > 0) {
+            for (const err of errors) {
+              console.error(`::error::${err}`);
+            }
+            process.exit(1);
+          }
+
+          console.log(`Web sanity checks passed (${webJsFiles.length} JS modules, ${webTextFiles.length} web text files).`);
+          EOF
+
+  security:
+    name: Secret Scan & Workflow Hygiene
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check Gitleaks license availability
+        id: gitleaks_cfg
+        env:
+          OWNER_TYPE: ${{ github.event.repository.owner.type }}
+          HAS_LICENSE: ${{ secrets.GITLEAKS_LICENSE != '' }}
+        run: |
+          set -euo pipefail
+          if [ "$OWNER_TYPE" != "Organization" ] || [ "$HAS_LICENSE" = "true" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::Skipping gitleaks-action because this Organization repo has no GITLEAKS_LICENSE secret. Mandatory static secret scan still runs below; add GITLEAKS_LICENSE or switch to the OSS gitleaks CLI binary to enable history scanning."
+          fi
+
+      - name: Run Gitleaks secret scan
+        if: steps.gitleaks_cfg.outputs.enabled == 'true'
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
+          GITLEAKS_ENABLE_UPLOAD_ARTIFACT: "false"
+          GITLEAKS_ENABLE_SUMMARY: "true"
+
+      - name: Mandatory secret & CI workflow hygiene scan
+        run: |
+          set -euo pipefail
+          python3 - <<'EOF'
+          import pathlib
+          import re
+          import subprocess
+          import sys
+
+          errors = []
+          tracked = subprocess.check_output(["git", "ls-files"], text=True).splitlines()
+
+          forbidden_ext = (".pem", ".key", ".p12", ".pfx")
+          forbidden_names = {"id_rsa", "id_ed25519", "id_ecdsa", "credentials.json"}
+
+          high_confidence_patterns = [
+              ("private key block", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
+              ("AWS access key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+              ("GitHub PAT", re.compile(r"\b(?:ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{22,})\b")),
+              ("Slack token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b")),
+          ]
+
+          env_assignment_pattern = re.compile(
+              r"\b(?:FIRMS_MAP_KEY|COPERNICUS_CLIENT_ID|COPERNICUS_CLIENT_SECRET|MOSDAC_USER|MOSDAC_PASS)\s*=\s*['\"]?([^\s'\"`#]{8,})"
+          )
+
+          for rel in tracked:
+              p = pathlib.Path(rel)
+              name = p.name
+              if name == ".env" or (name.startswith(".env.") and name != ".env.example"):
+                  errors.append(f"Committed env file: {rel}")
+              if name in forbidden_names or name.lower().endswith(forbidden_ext):
+                  errors.append(f"Forbidden secret/key file committed: {rel}")
+
+              if not p.is_file():
+                  continue
+              try:
+                  content = p.read_text(encoding="utf-8")
+              except (UnicodeDecodeError, OSError):
+                  continue
+
+              for lineno, line in enumerate(content.splitlines(), start=1):
+                  for label, pat in high_confidence_patterns:
+                      if pat.search(line):
+                          # Skip this workflow file's own regex literal definitions.
+                          if rel == ".github/workflows/ci.yml" and "re.compile(" in line:
+                              continue
+                          errors.append(f"{rel}:{lineno}: potential {label} (value redacted)")
+
+                  if rel.startswith(("src/", "web/")):
+                      if env_assignment_pattern.search(line):
+                          errors.append(f"{rel}:{lineno}: hardcoded env credential assignment (value redacted)")
+
+          # Workflow hardening check (prevent unsafe triggers and overbroad permissions).
+          # Anchored to YAML mapping/sequence syntax so embedded script/docs text won't self-match.
+          trigger_re = re.compile(
+              r"^(?:on\s*:\s*(?:\[.*)?|-\s*)?pull_request_target(?:\s*:|\s*,|\s*\]|\s*$)"
+          )
+          write_all_re = re.compile(
+              r"^permissions\s*:\s*['\"]?write-all['\"]?\s*(?:#.*)?$"
+          )
+          for wf in sorted(pathlib.Path(".github/workflows").glob("*.y*ml")):
+              wf_text = wf.read_text(encoding="utf-8")
+              for lineno, line in enumerate(wf_text.splitlines(), start=1):
+                  stripped = line.lstrip()
+                  if stripped.startswith("#"):
+                      continue
+                  if trigger_re.match(stripped):
+                      errors.append(f"{wf}:{lineno}: forbidden pull_request_target trigger")
+                  if write_all_re.match(stripped):
+                      errors.append(f"{wf}:{lineno}: forbidden write-all permissions")
+
+          if errors:
+              for err in errors:
+                  print(f"::error::{err}", file=sys.stderr)
+              sys.exit(1)
+
+          print(f"Mandatory secret & workflow hygiene scan passed ({len(tracked)} tracked files checked).")
+          EOF

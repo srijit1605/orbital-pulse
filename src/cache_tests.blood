@@ -1,0 +1,77 @@
+namespace orbital_pulse
+
+test "cache fresh hit expiry and stale classification" {
+    let store = new_cache_store(4u64, 1024u64, 60u64)
+    assert classify_upstream_failure(store, "sat:stations") == .EmptyError
+
+    let payload = std.bytes.of_str("{\"ok\":true}")
+    cache_put(mut store, "sat:stations", move payload, "application/json", 1000u64, 300u64, "2026-12-29T16:00:00Z", "", 5u64)
+
+    assert cache_get_fresh(store, "sat:stations", 1000u64).is_some()
+    assert cache_get_fresh(store, "sat:stations", 1299u64).is_some()
+    assert cache_get_fresh(store, "sat:stations", 1300u64).is_none()
+    assert classify_upstream_failure(store, "sat:stations") == .StaleFallback
+
+    if cache_find_index(store, "sat:stations") is .Some(idx) {
+        assert cache_remaining_ttl(store.entries[idx], 1100u64) == 200u64
+        assert cache_remaining_ttl(store.entries[idx], 1500u64) == 0u64
+    } else {
+        assert false
+    }
+}
+
+test "cache manual refresh cooldown enforces 60s window" {
+    let store = new_cache_store(4u64, 1024u64, 60u64)
+    assert cache_can_manual_refresh(store, "img:true_color", 1000u64)
+
+    let bytes = std.bytes.of_str("imgdata")
+    cache_put(mut store, "img:true_color", move bytes, "image/jpeg", 1000u64, 1800u64, "2026-12-29T16:00:00Z", "2026-12-29", 1u64)
+
+    assert !cache_can_manual_refresh(store, "img:true_color", 1059u64)
+    assert cache_can_manual_refresh(store, "img:true_color", 1060u64)
+}
+
+test "cache evicts oldest entry when exceeding max_entries" {
+    let store = new_cache_store(2u64, 4096u64, 60u64)
+    let b1 = std.bytes.of_str("first")
+    let b2 = std.bytes.of_str("second")
+    let b3 = std.bytes.of_str("third")
+
+    cache_put(mut store, "k1", move b1, "text/plain", 1u64, 100u64, "t1", "", 1u64)
+    cache_put(mut store, "k2", move b2, "text/plain", 2u64, 100u64, "t2", "", 1u64)
+    cache_put(mut store, "k3", move b3, "text/plain", 3u64, 100u64, "t3", "", 1u64)
+
+    assert store.entries.len() == 2u64
+    assert cache_find_index(store, "k1").is_none()
+    assert cache_find_index(store, "k2").is_some()
+    assert cache_find_index(store, "k3").is_some()
+}
+
+test "cache evicts oldest entry when exceeding max_bytes and rejects oversized item" {
+    let store = new_cache_store(10u64, 10u64, 60u64)
+    let a = std.bytes.of_str("123456")
+    let b = std.bytes.of_str("abcdef")
+    let huge = std.bytes.of_str("012345678901")
+
+    cache_put(mut store, "a", move a, "text/plain", 1u64, 100u64, "t1", "", 1u64)
+    cache_put(mut store, "b", move b, "text/plain", 2u64, 100u64, "t2", "", 1u64)
+    assert cache_find_index(store, "a").is_none()
+    assert cache_find_index(store, "b").is_some()
+    assert store.total_bytes == 6u64
+
+    cache_put(mut store, "huge", move huge, "text/plain", 3u64, 100u64, "t3", "", 1u64)
+    assert cache_find_index(store, "huge").is_none()
+    assert store.total_bytes == 6u64
+}
+
+test "cache marks stale error cleanly" {
+    let store = new_cache_store(4u64, 1024u64, 60u64)
+    let body = std.bytes.of_str("ok")
+    cache_put(mut store, "k", move body, "text/plain", 10u64, 60u64, "t", "", 1u64)
+    cache_mark_error(mut store, "k", "timeout")
+    if cache_find_index(store, "k") is .Some(idx) {
+        assert store.entries[idx].last_error == .Some("timeout")
+    } else {
+        assert false
+    }
+}

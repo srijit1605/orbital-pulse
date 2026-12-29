@@ -1,0 +1,175 @@
+namespace orbital_pulse
+
+test "loopback host check allows localhost only" {
+    assert is_loopback_host("127.0.0.1")
+    assert is_loopback_host("localhost")
+    assert is_loopback_host("::1")
+    assert !is_loopback_host("0.0.0.0")
+    assert !is_loopback_host("192.168.1.5")
+    assert !is_loopback_host("example.com")
+}
+
+test "satellite group allowlist and default caps" {
+    assert is_valid_group("stations")
+    assert is_valid_group("weather")
+    assert is_valid_group("visual")
+    assert is_valid_group("starlink")
+    assert !is_valid_group("military")
+    assert !is_valid_group("stations&x=1")
+    assert !is_valid_group("")
+    assert default_group_limit("starlink") == 300u64
+    assert default_group_limit("stations") == 100u64
+}
+
+test "limit and norad id bounds validation" {
+    assert parse_limit("", 100u64, 500u64) == .Some(100u64)
+    assert parse_limit("250", 100u64, 500u64) == .Some(250u64)
+    assert parse_limit("0", 100u64, 500u64) == .None
+    assert parse_limit("-1", 100u64, 500u64) == .None
+    assert parse_limit("501", 100u64, 500u64) == .None
+    assert parse_limit("abc", 100u64, 500u64) == .None
+
+    assert parse_norad_id("25544") == .Some(25544u64)
+    assert parse_norad_id("0") == .None
+    assert parse_norad_id("1000000") == .None
+    assert parse_norad_id("iss") == .None
+
+    assert parse_bool_strict("true") == .Some(true)
+    assert parse_bool_strict("false") == .Some(false)
+    assert parse_bool_strict("1") == .Some(true)
+    assert parse_bool_strict("0") == .Some(false)
+    assert parse_bool_strict("yes") == .None
+}
+
+test "imagery layer allowlist rejects arbitrary urls and traversal" {
+    assert is_valid_layer("true_color")
+    assert is_valid_layer("infrared")
+    assert is_valid_layer("night_lights")
+    assert is_valid_layer("fire_thermal")
+    assert is_valid_layer("goes19_geocolor")
+    assert is_valid_layer("goes18_geocolor")
+    assert is_valid_layer("goes19_ir")
+    assert is_valid_layer("goes19_geocolor_hd")
+    assert is_valid_layer("goes18_geocolor_hd")
+    assert is_valid_layer("goes19_ir_hd")
+    assert !is_valid_layer("https://evil.com/x.png")
+    assert !is_valid_layer("../../etc/passwd")
+    assert !is_valid_layer("true_color&x=1")
+    assert layer_content_type("fire_thermal") == "image/png"
+    assert layer_content_type("true_color") == "image/jpeg"
+    assert image_layer_upstream_url("goes19_geocolor", "2026-12-29") == .Some("https://cdn.star.nesdis.noaa.gov/GOES19/ABI/FD/GEOCOLOR/678x678.jpg")
+    assert image_layer_upstream_url("goes19_geocolor_hd", "2026-12-29") == .Some("https://cdn.star.nesdis.noaa.gov/GOES19/ABI/FD/GEOCOLOR/1808x1808.jpg")
+}
+
+test "upstream url allowlist enforces https exact host and no userinfo" {
+    assert is_allowed_upstream_url("https://celestrak.org/NORAD/elements/gp.php?GROUP=stations&FORMAT=json")
+    assert is_allowed_upstream_url("https://services.swpc.noaa.gov/products/alerts.json")
+    assert is_allowed_upstream_url("https://gibs.earthdata.nasa.gov/wms/epsg4326/best/wms.cgi")
+    assert is_allowed_upstream_url("https://cdn.star.nesdis.noaa.gov/GOES19/ABI/FD/GEOCOLOR/1808x1808.jpg")
+    assert !is_allowed_upstream_url("http://celestrak.org/NORAD/elements/gp.php")
+    assert !is_allowed_upstream_url("https://169.254.169.254/latest/meta-data/")
+    assert !is_allowed_upstream_url("https://127.0.0.1:8080/api/health")
+    assert !is_allowed_upstream_url("https://celestrak.org@evil.com/x")
+    assert !is_allowed_upstream_url("https://celestrak.org.evil.com/x")
+    assert !is_allowed_upstream_url("https://celestrak.org:8443/x")
+    assert !is_allowed_upstream_url("https://celestrak.org/x\ty")
+    assert !is_allowed_upstream_url("https://celestrak.org/x\u{0000}y")
+}
+
+test "iso date and firms key hardening" {
+    assert is_valid_iso_date("2026-12-29")
+    assert !is_valid_iso_date("2026-13-01")
+    assert !is_valid_iso_date("2026-12-29&evil=1")
+    assert !is_valid_iso_date("not-a-date")
+    assert image_layer_upstream_url("true_color", "2026-12-29&evil=1").is_none()
+
+    assert firms_upstream_url("VALID_KEY-123", "world").is_some()
+    assert firms_upstream_url("bad/../../key", "world").is_none()
+    assert firms_upstream_url("key with space", "world").is_none()
+    assert firms_upstream_url("", "world").is_none()
+}
+
+test "confine_web_path rejects root web_root" {
+    assert confine_web_path("/", "/index.html").is_none()
+    assert confine_web_path("", "/index.html").is_none()
+    assert confine_web_path("  ", "/index.html").is_none()
+}
+
+test "dotenv never overrides explicit process env vars" {
+    let cfg = default_config()
+    cfg.host = "127.0.0.1"
+    cfg.host_from_env = true
+    cfg.port = 8080u16
+    cfg.port_from_env = true
+    cfg.earth_refresh_seconds = 1800u64
+    cfg.refresh_from_env = true
+    apply_dotenv_text(mut cfg, "HOST=0.0.0.0\nPORT=9999\nEARTH_REFRESH_SECONDS=600\nWEB_ROOT=/\n")
+    assert cfg.host == "127.0.0.1"
+    assert cfg.port == 8080u16
+    assert cfg.earth_refresh_seconds == 1800u64
+    assert cfg.web_root == "web"
+}
+
+test "gibs wms url uses version 1.1.1 epsg4326 axis order" {
+    let url = image_layer_upstream_url("true_color", "2026-12-29")
+    assert url.is_some()
+    if url is .Some(u) {
+        assert u.contains("VERSION=1.1.1")
+        assert u.contains("BBOX=-180,-90,180,90")
+        assert u.contains("TIME=2026-12-29")
+    }
+    assert image_layer_upstream_url("evil", "2026-12-29") == .None
+}
+
+test "static path sanitizer blocks traversal and unsafe extensions" {
+    assert sanitize_static_path("/") == .Some("index.html")
+    assert sanitize_static_path("/index.html") == .Some("index.html")
+    assert sanitize_static_path("/styles.css") == .Some("styles.css")
+    assert sanitize_static_path("/vendor/three.module.min.js") == .Some("vendor/three.module.min.js")
+    assert sanitize_static_path("../package.blood") == .None
+    assert sanitize_static_path("/../package.blood") == .None
+    assert sanitize_static_path("/..%2fpackage.blood") == .None
+    assert sanitize_static_path("/%2e%2e/secret.json") == .None
+    assert sanitize_static_path("/web\\..\\src/main.blood") == .None
+    assert sanitize_static_path("/index.html\0.png") == .None
+    assert sanitize_static_path("/.env") == .None
+    assert sanitize_static_path("/src/main.blood") == .None
+    assert confine_web_path("web", "/app.js") == .Some("web/app.js")
+    assert confine_web_path("web", "/../AGENTS.md") == .None
+}
+
+test "image magic bytes accept jpeg and png only" {
+    let jpeg: Vec<u8> = [255u8, 216u8, 255u8, 224u8]
+    let png: Vec<u8> = [137u8, 80u8, 78u8, 71u8, 13u8, 10u8, 26u8, 10u8, 0u8]
+    let html: Vec<u8> = [60u8, 104u8, 116u8, 109u8, 108u8, 62u8]
+    assert is_valid_image_magic(jpeg.view_of(), "image/jpeg")
+    assert !is_valid_image_magic(jpeg.view_of(), "image/png")
+    assert is_valid_image_magic(png.view_of(), "image/png")
+    assert !is_valid_image_magic(png.view_of(), "image/jpeg")
+    assert !is_valid_image_magic(html.view_of(), "image/jpeg")
+    assert !is_valid_image_magic(html.view_of(), "image/png")
+}
+
+test "secret redaction scrubs configured keys" {
+    let secrets: Vec<str> = ["SUPER_SECRET_FIRMS", "COP_SEC_99"]
+    let raw = "curl failed fetching /api/area/csv/SUPER_SECRET_FIRMS/world with COP_SEC_99"
+    let clean = redact_secrets(raw, secrets.view_of())
+    assert !clean.contains("SUPER_SECRET_FIRMS")
+    assert !clean.contains("COP_SEC_99")
+    assert clean.contains("[REDACTED]")
+}
+
+test "dotenv line parser handles quotes and comments" {
+    assert parse_dotenv_line("# comment") == .None
+    assert parse_dotenv_line("   ") == .None
+    assert parse_dotenv_line("FIRMS_MAP_KEY=abc123") == .Some(("FIRMS_MAP_KEY", "abc123"))
+    assert parse_dotenv_line("HOST=\"127.0.0.1\"") == .Some(("HOST", "127.0.0.1"))
+    assert parse_dotenv_line("PORT='9090'") == .Some(("PORT", "9090"))
+}
+
+test "query parameter extraction" {
+    assert extract_query_param("group=starlink&limit=200", "group") == .Some("starlink")
+    assert extract_query_param("group=starlink&limit=200", "limit") == .Some("200")
+    assert extract_query_param("group=starlink&limit=200", "missing") == .None
+    assert extract_query_param("", "group") == .None
+}

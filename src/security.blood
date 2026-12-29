@@ -1,0 +1,430 @@
+namespace orbital_pulse
+
+/// Returns true only for loopback addresses suitable for the pre-alpha Blood server.
+pub fn is_loopback_host(host: str) -> bool {
+    let h = host.trim()
+    h == "127.0.0.1" || h == "localhost" || h == "::1"
+}
+
+pub fn is_valid_group(group: str) -> bool {
+    group == "stations" || group == "weather" || group == "visual" || group == "starlink"
+}
+
+pub fn default_group_limit(group: str) -> u64 {
+    if group == "stations" {
+        100u64
+    } else if group == "weather" {
+        150u64
+    } else if group == "visual" {
+        150u64
+    } else if group == "starlink" {
+        300u64
+    } else {
+        100u64
+    }
+}
+
+pub fn parse_limit(raw: str, default_val: u64, max_val: u64) -> Option<u64> {
+    let t = raw.trim()
+    if t.is_empty() {
+        return .Some(default_val)
+    }
+    let parsed: Option<u64> = try { std.num.parse_u64(t)? }
+    match parsed {
+        .Some(n) => {
+            if n >= 1u64 && n <= max_val {
+                .Some(n)
+            } else {
+                .None
+            }
+        }
+        .None => .None,
+    }
+}
+
+pub fn parse_norad_id(raw: str) -> Option<u64> {
+    let t = raw.trim()
+    if t.is_empty() {
+        return .None
+    }
+    let parsed: Option<u64> = try { std.num.parse_u64(t)? }
+    match parsed {
+        .Some(n) => {
+            if n >= 1u64 && n <= 999999u64 {
+                .Some(n)
+            } else {
+                .None
+            }
+        }
+        .None => .None,
+    }
+}
+
+pub fn parse_bool_strict(raw: str) -> Option<bool> {
+    let t = raw.trim()
+    if t == "true" || t == "1" {
+        .Some(true)
+    } else if t == "false" || t == "0" {
+        .Some(false)
+    } else {
+        .None
+    }
+}
+
+pub fn is_valid_layer(layer: str) -> bool {
+    layer == "true_color"
+        || layer == "infrared"
+        || layer == "night_lights"
+        || layer == "fire_thermal"
+        || layer == "goes19_geocolor"
+        || layer == "goes18_geocolor"
+        || layer == "goes19_ir"
+        || layer == "goes19_geocolor_hd"
+        || layer == "goes18_geocolor_hd"
+        || layer == "goes19_ir_hd"
+}
+
+pub fn layer_content_type(layer: str) -> str {
+    if layer == "fire_thermal" {
+        "image/png"
+    } else {
+        "image/jpeg"
+    }
+}
+
+pub fn is_valid_date_mode(mode: str) -> bool {
+    mode == "full_day" || mode == "today"
+}
+
+pub fn layer_is_gibs_daily(layer: str) -> bool {
+    layer == "true_color" || layer == "infrared" || layer == "fire_thermal"
+}
+
+pub fn layer_is_gibs(layer: str) -> bool {
+    layer == "true_color"
+        || layer == "infrared"
+        || layer == "night_lights"
+        || layer == "fire_thermal"
+}
+
+pub fn is_valid_region(r#region: str) -> bool {
+    r#region == "world"
+        || r#region == "north_america"
+        || r#region == "europe"
+        || r#region == "asia"
+        || r#region == "south_america"
+        || r#region == "africa"
+        || r#region == "oceania"
+}
+
+pub fn region_bbox(r#region: str) -> str {
+    if r#region == "north_america" {
+        "-170,10,-50,75"
+    } else if r#region == "europe" {
+        "-25,34,45,72"
+    } else if r#region == "asia" {
+        "45,0,150,75"
+    } else if r#region == "south_america" {
+        "-85,-56,-32,14"
+    } else if r#region == "africa" {
+        "-20,-36,55,38"
+    } else if r#region == "oceania" {
+        "110,-50,180,0"
+    } else {
+        "world"
+    }
+}
+
+pub fn is_allowed_upstream_host(host: str) -> bool {
+    host == "celestrak.org"
+        || host == "services.swpc.noaa.gov"
+        || host == "gibs.earthdata.nasa.gov"
+        || host == "cdn.star.nesdis.noaa.gov"
+        || host == "db.satnogs.org"
+        || host == "firms.modaps.eosdis.nasa.gov"
+        || host == "identity.dataspace.copernicus.eu"
+        || host == "catalogue.dataspace.copernicus.eu"
+        || host == "mosdac.gov.in"
+}
+
+pub fn is_valid_iso_date(s: str) -> bool {
+    if s.len() != 10u64 {
+        return false
+    }
+    if s.byte(4u64) != 45u8 || s.byte(7u64) != 45u8 {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < 10u64 {
+        if i != 4u64 && i != 7u64 {
+            let b = s.byte(i)
+            if b < 48u8 || b > 57u8 {
+                return false
+            }
+        }
+        i = i + 1u64
+    }
+    let month_opt: Option<u64> = try { std.num.parse_u64(s[5u64..7u64])? }
+    let day_opt: Option<u64> = try { std.num.parse_u64(s[8u64..10u64])? }
+    match (month_opt, day_opt) {
+        (.Some(m), .Some(d)) => m >= 1u64 && m <= 12u64 && d >= 1u64 && d <= 31u64,
+        _ => false,
+    }
+}
+
+/// Validates that an upstream URL uses HTTPS, no control/whitespace chars, and an exact allowlisted hostname.
+pub fn is_allowed_upstream_url(url: str) -> bool {
+    if !url.starts_with("https://") {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < url.len() {
+        let b = url.byte(i)
+        if b <= 32u8 || b == 127u8 {
+            return false
+        }
+        i = i + 1u64
+    }
+    let rest = url[8u64..url.len()]
+    if rest.is_empty() || rest.contains("@") {
+        return false
+    }
+    let slash_idx = match (try { rest.find("/")? }) {
+        .Ok(idx) => idx,
+        .Err(_) => rest.len(),
+    }
+    let authority = rest[0u64..slash_idx]
+    if authority.contains(":") {
+        return false
+    }
+    is_allowed_upstream_host(authority)
+}
+
+/// Maps an allowlisted layer ID and UTC date (YYYY-MM-DD) to its exact fixed upstream HTTPS URL.
+/// Always uses WMS 1.1.1 with EPSG:4326 BBOX=-180,-90,180,90 to prevent 1.3.0 lat/lon axis swap.
+pub fn image_layer_upstream_url(layer: str, date_utc: str) -> Option<str> {
+    if layer_is_gibs_daily(layer) && !is_valid_iso_date(date_utc) {
+        return .None
+    }
+    if layer == "true_color" {
+        .Some("https://gibs.earthdata.nasa.gov/wms/epsg4326/best/wms.cgi?SERVICE=WMS&REQUEST=GetMap&VERSION=1.1.1&LAYERS=VIIRS_NOAA20_CorrectedReflectance_TrueColor&STYLES=&SRS=EPSG:4326&BBOX=-180,-90,180,90&WIDTH=2048&HEIGHT=1024&FORMAT=image/jpeg&TIME=${date_utc}")
+    } else if layer == "infrared" {
+        .Some("https://gibs.earthdata.nasa.gov/wms/epsg4326/best/wms.cgi?SERVICE=WMS&REQUEST=GetMap&VERSION=1.1.1&LAYERS=VIIRS_NOAA20_Brightness_Temp_BandI5_Day&STYLES=&SRS=EPSG:4326&BBOX=-180,-90,180,90&WIDTH=2048&HEIGHT=1024&FORMAT=image/jpeg&TIME=${date_utc}")
+    } else if layer == "night_lights" {
+        .Some("https://gibs.earthdata.nasa.gov/wms/epsg4326/best/wms.cgi?SERVICE=WMS&REQUEST=GetMap&VERSION=1.1.1&LAYERS=VIIRS_Black_Marble&STYLES=&SRS=EPSG:4326&BBOX=-180,-90,180,90&WIDTH=2048&HEIGHT=1024&FORMAT=image/jpeg")
+    } else if layer == "fire_thermal" {
+        .Some("https://gibs.earthdata.nasa.gov/wms/epsg4326/best/wms.cgi?SERVICE=WMS&REQUEST=GetMap&VERSION=1.1.1&LAYERS=VIIRS_NOAA20_Thermal_Anomalies_375m_All&STYLES=&SRS=EPSG:4326&BBOX=-180,-90,180,90&WIDTH=2048&HEIGHT=1024&FORMAT=image/png&TRANSPARENT=true&TIME=${date_utc}")
+    } else if layer == "goes19_geocolor" {
+        .Some("https://cdn.star.nesdis.noaa.gov/GOES19/ABI/FD/GEOCOLOR/678x678.jpg")
+    } else if layer == "goes18_geocolor" {
+        .Some("https://cdn.star.nesdis.noaa.gov/GOES18/ABI/FD/GEOCOLOR/678x678.jpg")
+    } else if layer == "goes19_ir" {
+        .Some("https://cdn.star.nesdis.noaa.gov/GOES19/ABI/FD/13/678x678.jpg")
+    } else if layer == "goes19_geocolor_hd" {
+        .Some("https://cdn.star.nesdis.noaa.gov/GOES19/ABI/FD/GEOCOLOR/1808x1808.jpg")
+    } else if layer == "goes18_geocolor_hd" {
+        .Some("https://cdn.star.nesdis.noaa.gov/GOES18/ABI/FD/GEOCOLOR/1808x1808.jpg")
+    } else if layer == "goes19_ir_hd" {
+        .Some("https://cdn.star.nesdis.noaa.gov/GOES19/ABI/FD/13/1808x1808.jpg")
+    } else {
+        .None
+    }
+}
+
+pub fn celestrak_upstream_url(group: str) -> Option<str> {
+    if is_valid_group(group) {
+        .Some("https://celestrak.org/NORAD/elements/gp.php?GROUP=${group}&FORMAT=json")
+    } else {
+        .None
+    }
+}
+
+pub fn firms_upstream_url(map_key: str, r#region: str) -> Option<str> {
+    let key = map_key.trim()
+    if !is_safe_ascii_token(key) || !is_valid_region(r#region) {
+        return .None
+    }
+    let bbox = region_bbox(r#region)
+    .Some("https://firms.modaps.eosdis.nasa.gov/api/area/csv/${key}/VIIRS_SNPP_NRT/${bbox}/1")
+}
+
+/// Checks image magic bytes so HTML/JSON error pages disguised as image/* are rejected.
+pub fn is_valid_image_magic(bytes: [u8], expected_content_type: str) -> bool {
+    if expected_content_type == "image/jpeg" {
+        bytes.len() >= 3u64
+            && bytes[0u64] == 255u8
+            && bytes[1u64] == 216u8
+            && bytes[2u64] == 255u8
+    } else if expected_content_type == "image/png" {
+        bytes.len() >= 8u64
+            && bytes[0u64] == 137u8
+            && bytes[1u64] == 80u8
+            && bytes[2u64] == 78u8
+            && bytes[3u64] == 71u8
+            && bytes[4u64] == 13u8
+            && bytes[5u64] == 10u8
+            && bytes[6u64] == 26u8
+            && bytes[7u64] == 10u8
+    } else {
+        false
+    }
+}
+
+pub fn redact_secret(text: str, secret: str) -> str {
+    let s = secret.trim()
+    if s.is_empty() {
+        return text.clone()
+    }
+    text.replace(s, "[REDACTED]")
+}
+
+pub fn redact_secrets(text: str, secrets: [str]) -> str {
+    let out = text.clone()
+    for s in secrets {
+        out = redact_secret(out, s)
+    }
+    out
+}
+
+pub fn mime_type_for_path(rel_path: str) -> Option<str> {
+    if rel_path.ends_with(".html") {
+        .Some("text/html; charset=utf-8")
+    } else if rel_path.ends_with(".css") {
+        .Some("text/css; charset=utf-8")
+    } else if rel_path.ends_with(".js") || rel_path.ends_with(".mjs") {
+        .Some("application/javascript; charset=utf-8")
+    } else if rel_path.ends_with(".json") {
+        .Some("application/json; charset=utf-8")
+    } else if rel_path.ends_with(".svg") {
+        .Some("image/svg+xml")
+    } else if rel_path.ends_with(".png") {
+        .Some("image/png")
+    } else if rel_path.ends_with(".jpg") || rel_path.ends_with(".jpeg") {
+        .Some("image/jpeg")
+    } else if rel_path.ends_with(".ico") {
+        .Some("image/x-icon")
+    } else if rel_path.ends_with(".woff2") {
+        .Some("font/woff2")
+    } else {
+        .None
+    }
+}
+
+fn contains_encoded_traversal(raw: str) -> bool {
+    raw.contains("%2e")
+        || raw.contains("%2E")
+        || raw.contains("%2f")
+        || raw.contains("%2F")
+        || raw.contains("%5c")
+        || raw.contains("%5C")
+        || raw.contains("%00")
+}
+
+/// Validates and normalizes a request path into a safe relative path inside `web/`.
+/// Rejects traversal, backslashes, null bytes, percent-encoded separators, hidden files, and unsafe extensions.
+pub fn sanitize_static_path(raw_path: str) -> Option<str> {
+    if raw_path.is_empty() || raw_path.contains("\0") || raw_path.contains("\\") {
+        return .None
+    }
+    if contains_encoded_traversal(raw_path) {
+        return .None
+    }
+    // Strip leading '/'
+    let trimmed = if raw_path.starts_with("/") {
+        raw_path[1u64..raw_path.len()].clone()
+    } else {
+        raw_path.clone()
+    }
+    let rel = if trimmed.is_empty() {
+        "index.html"
+    } else {
+        trimmed
+    }
+    if rel.starts_with("/") || rel.starts_with(".") || rel.contains("..") {
+        return .None
+    }
+    if rel.contains("//") || rel.contains(":") {
+        return .None
+    }
+    // Reject dotfiles in any segment
+    let parts = rel.split("/")
+    for part in parts {
+        if part.is_empty() || part == "." || part == ".." || part.starts_with(".") {
+            return .None
+        }
+    }
+    if mime_type_for_path(rel).is_none() {
+        return .None
+    }
+    .Some(rel)
+}
+
+/// Builds a strictly confined filesystem path (`<web_root>/<safe_rel>`) and double-checks prefix confinement.
+/// Rejects root `/` or empty `web_root` values to prevent serving from filesystem root.
+pub fn confine_web_path(web_root: str, raw_request_path: str) -> Option<str> {
+    let trimmed_root = web_root.trim()
+    if trimmed_root.is_empty() || trimmed_root == "/" {
+        return .None
+    }
+    let rel = sanitize_static_path(raw_request_path)?
+    let root = if trimmed_root.ends_with("/") {
+        trimmed_root[0u64..trimmed_root.len() - 1u64].clone()
+    } else {
+        trimmed_root.clone()
+    }
+    if root.is_empty() || root == "/" {
+        return .None
+    }
+    let prefix = "${root}/"
+    let full = "${prefix}${rel}"
+    if !full.starts_with(prefix) {
+        return .None
+    }
+    .Some(full)
+}
+
+pub fn extract_query_param(query: str, name: str) -> Option<str> {
+    if query.is_empty() {
+        return .None
+    }
+    let pairs = query.split("&")
+    for pair in pairs {
+        if pair.is_empty() {
+            continue
+        }
+        match (try { pair.find("=")? }) {
+            .Ok(eq_idx) => {
+                let k = pair[0u64..eq_idx]
+                if k == name {
+                    return .Some(pair[eq_idx + 1u64..pair.len()].clone())
+                }
+            }
+            .Err(_) => {
+                if pair == name {
+                    return .Some("")
+                }
+            }
+        }
+    }
+    .None
+}
+
+pub fn is_safe_ascii_token(s: str) -> bool {
+    if s.is_empty() {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        let ok = (b >= 48u8 && b <= 57u8)
+            || (b >= 65u8 && b <= 90u8)
+            || (b >= 97u8 && b <= 122u8)
+            || b == 95u8
+            || b == 45u8
+        if !ok {
+            return false
+        }
+        i = i + 1u64
+    }
+    true
+}

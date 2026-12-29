@@ -1,0 +1,398 @@
+namespace orbital_pulse
+
+// jsDelivr origin is required in script-src because `+esm` bundles emit transitive sub-imports under that host.
+// Tightening to strict `script-src 'self'` requires vendoring Three.js + satellite.js under web/vendor/.
+pub const CSP_HEADER_VALUE: str = "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'"
+
+pub struct HttpRequest {
+    pub method: str,
+    pub path: str,
+    pub query: str,
+}
+
+pub struct HttpResponse {
+    pub status_code: u16,
+    pub content_type: str,
+    pub cache_control: str,
+    pub body: Vec<u8>,
+    pub extra_headers: Vec<(str, str)>,
+}
+
+pub fn http_reason_phrase(code: u16) -> str {
+    if code == 200u16 {
+        "OK"
+    } else if code == 204u16 {
+        "No Content"
+    } else if code == 400u16 {
+        "Bad Request"
+    } else if code == 404u16 {
+        "Not Found"
+    } else if code == 405u16 {
+        "Method Not Allowed"
+    } else if code == 413u16 {
+        "Payload Too Large"
+    } else if code == 500u16 {
+        "Internal Server Error"
+    } else if code == 502u16 {
+        "Bad Gateway"
+    } else if code == 503u16 {
+        "Service Unavailable"
+    } else if code == 504u16 {
+        "Gateway Timeout"
+    } else {
+        "OK"
+    }
+}
+
+priv fn has_control_byte(s: str) -> bool {
+    let i: u64 = 0u64
+    while i < s.len() {
+        let b = s.byte(i)
+        if b <= 31u8 || b == 127u8 {
+            return true
+        }
+        i = i + 1u64
+    }
+    false
+}
+
+pub fn parse_http_request_line(raw_request: str) -> Option<HttpRequest> {
+    let line_end = match (try { raw_request.find("\r\n")? }) {
+        .Ok(i) => i,
+        .Err(_) => match (try { raw_request.find("\n")? }) {
+            .Ok(j) => j,
+            .Err(_) => raw_request.len(),
+        },
+    }
+    let first_line = raw_request[0u64..line_end].trim()
+    if first_line.is_empty() || has_control_byte(first_line) {
+        return .None
+    }
+    let parts = first_line.split(" ")
+    if parts.len() != 3u64 {
+        return .None
+    }
+    let method = parts[0u64].trim()
+    let target = parts[1u64].trim()
+    let version = parts[2u64].trim()
+    if version != "HTTP/1.1" && version != "HTTP/1.0" {
+        return .None
+    }
+    if method.is_empty() || target.is_empty() || !target.starts_with("/") {
+        return .None
+    }
+    match (try { target.find("?")? }) {
+        .Ok(q_idx) => .Some(HttpRequest {
+            method: method.clone(),
+            path: target[0u64..q_idx].clone(),
+            query: target[q_idx + 1u64..target.len()].clone(),
+        }),
+        .Err(_) => .Some(HttpRequest {
+            method: method.clone(),
+            path: target.clone(),
+            query: "",
+        }),
+    }
+}
+
+pub fn json_response(status_code: u16, json_body: str) -> HttpResponse {
+    let body = std.bytes.of_str(json_body)
+    HttpResponse {
+        status_code: status_code,
+        content_type: "application/json; charset=utf-8",
+        cache_control: "no-store",
+        body: move body,
+        extra_headers: Vec.new(),
+    }
+}
+
+pub fn error_response(status_code: u16, code: str, message: str) -> HttpResponse {
+    json_response(status_code, format_error_json(code, message))
+}
+
+pub fn serialize_http_response(resp: HttpResponse) -> Vec<u8> {
+    serialize_http_response_mode(resp, true)
+}
+
+pub fn serialize_http_response_mode(resp: HttpResponse, include_body: bool) -> Vec<u8> {
+    let body_len = resp.body.len()
+    let cap = if include_body { 512u64 + body_len } else { 512u64 }
+    let b = std.bytes.Bytes.with_capacity(cap)
+    let reason = http_reason_phrase(resp.status_code)
+    b.push_str("HTTP/1.1 ${resp.status_code} ${reason}\r\n")
+    b.push_str("Content-Type: ${resp.content_type}\r\n")
+    b.push_str("Content-Length: ${body_len}\r\n")
+    b.push_str("Cache-Control: ${resp.cache_control}\r\n")
+    b.push_str("Connection: close\r\n")
+    b.push_str("X-Content-Type-Options: nosniff\r\n")
+    b.push_str("Referrer-Policy: no-referrer\r\n")
+    b.push_str("X-Frame-Options: DENY\r\n")
+    b.push_str("Content-Security-Policy: ${CSP_HEADER_VALUE}\r\n")
+    for (k, v) in resp.extra_headers {
+        b.push_str("${k}: ${v}\r\n")
+    }
+    b.push_str("\r\n")
+    if include_body {
+        b.push_bytes(resp.body.view_of())
+    }
+    b.into_vec()
+}
+
+pub fn build_health_json(
+    cfg: Config,
+    cache: CacheStore,
+    started_at_s: u64,
+    now_s: u64,
+) -> str {
+    let uptime = if now_s >= started_at_s { now_s - started_at_s } else { 0u64 }
+    let resp = HealthResponse {
+        status: "ok",
+        service: "orbital-pulse",
+        version: "0.1.0",
+        runtime: "blood-0.0.26",
+        upstream_transport: UPSTREAM_TRANSPORT_NAME,
+        sse_mode: "short_poll_event_stream",
+        bind: "${cfg.host}:${cfg.port}",
+        uptime_seconds: uptime,
+        now_utc: utc_iso_from_epoch_s(now_s),
+        earth_refresh_seconds: cfg.earth_refresh_seconds,
+        cache_entries: cache.entries.len(),
+        cache_bytes: cache.total_bytes,
+        security_note: "Pre-alpha Blood runtime; bind to 127.0.0.1 for local/dev use or place behind a hardened reverse proxy.",
+    }
+    std.json.encode(resp)
+}
+
+/// Pure route check helper for unit tests and consistent 405 handling.
+pub fn is_api_path(path: str) -> bool {
+    path.starts_with("/api/")
+}
+
+pub fn route_request(
+    req: HttpRequest,
+    cfg: Config,
+    mut cache: CacheStore,
+    started_at_s: u64,
+    now_s: u64,
+) -> HttpResponse needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
+    if req.method != "GET" && req.method != "HEAD" {
+        return error_response(405u16, "METHOD_NOT_ALLOWED", "Only GET and HEAD methods are supported.")
+    }
+
+    if req.path == "/api/health" {
+        return json_response(200u16, build_health_json(cfg, cache, started_at_s, now_s))
+    }
+
+    if req.path == "/api/feeds/status" {
+        let status = build_feeds_status(cfg, cache, now_s)
+        return json_response(200u16, std.json.encode(status))
+    }
+
+    if req.path == "/api/catalog" {
+        let cat = build_catalog_response(cfg)
+        return json_response(200u16, std.json.encode(cat))
+    }
+
+    if req.path == "/api/earth/config" {
+        let last_ref = match cache_find_index(cache, "img:true_color:full_day") {
+            .Some(idx) => cache.entries[idx].last_updated_iso,
+            .None => utc_iso_from_epoch_s(now_s),
+        }
+        let next_ref = match cache_find_index(cache, "img:true_color:full_day") {
+            .Some(idx) => utc_iso_from_epoch_s(cache.entries[idx].expires_at_s),
+            .None => utc_iso_from_epoch_s(now_s + cfg.earth_refresh_seconds),
+        }
+        let img_date = match cache_find_index(cache, "img:true_color:full_day") {
+            .Some(idx) => {
+                if cache.entries[idx].meta_date.is_empty() {
+                    utc_yesterday_date_from_epoch_s(now_s)
+                } else {
+                    cache.entries[idx].meta_date
+                }
+            }
+            .None => utc_yesterday_date_from_epoch_s(now_s),
+        }
+        let earth_cfg = build_earth_config_response(cfg.earth_refresh_seconds, last_ref, next_ref, img_date)
+        return json_response(200u16, std.json.encode(earth_cfg))
+    }
+
+    if req.path == "/api/space-weather" {
+        let (code, body) = get_space_weather_json(cfg, mut cache, now_s)
+        return json_response(code, body)
+    }
+
+    if req.path == "/api/satellites" {
+        let group = extract_query_param(req.query, "group") ?? "stations"
+        if !is_valid_group(group) {
+            return error_response(400u16, "INVALID_PARAMETER", "Unsupported satellite group. Allowed: stations, weather, visual, starlink.")
+        }
+        let default_lim = default_group_limit(group)
+        let limit = match extract_query_param(req.query, "limit") {
+            .Some(raw) => match parse_limit(raw, default_lim, 500u64) {
+                .Some(n) => n,
+                .None => return error_response(400u16, "INVALID_PARAMETER", "Parameter 'limit' must be an integer between 1 and 500."),
+            },
+            .None => default_lim,
+        }
+        let (code, body) = get_satellites_json(cfg, mut cache, group, limit, now_s)
+        return json_response(code, body)
+    }
+
+    if req.path == "/api/satnogs/satellite" {
+        let raw_id = extract_query_param(req.query, "norad_cat_id") ?? ""
+        let norad_id = match parse_norad_id(raw_id) {
+            .Some(id) => id,
+            .None => return error_response(400u16, "INVALID_PARAMETER", "Parameter 'norad_cat_id' must be an integer between 1 and 999999."),
+        }
+        let (code, body) = get_satnogs_satellite_json(cfg, mut cache, norad_id, now_s)
+        return json_response(code, body)
+    }
+
+    if req.path == "/api/satnogs/transmitters" {
+        let norad_filter: Option<u64> = match extract_query_param(req.query, "norad_cat_id") {
+            .Some(raw) => {
+                if raw.trim().is_empty() {
+                    .None
+                } else {
+                    match parse_norad_id(raw) {
+                        .Some(id) => .Some(id),
+                        .None => return error_response(400u16, "INVALID_PARAMETER", "Parameter 'norad_cat_id' must be an integer between 1 and 999999."),
+                    }
+                }
+            }
+            .None => .None,
+        }
+        let alive_only = match extract_query_param(req.query, "alive") {
+            .Some(raw) => match parse_bool_strict(raw) {
+                .Some(b) => b,
+                .None => return error_response(400u16, "INVALID_PARAMETER", "Parameter 'alive' must be true or false."),
+            },
+            .None => true,
+        }
+        let limit = match extract_query_param(req.query, "limit") {
+            .Some(raw) => match parse_limit(raw, 50u64, 100u64) {
+                .Some(n) => n,
+                .None => return error_response(400u16, "INVALID_PARAMETER", "Parameter 'limit' must be an integer between 1 and 100."),
+            },
+            .None => 50u64,
+        }
+        let (code, body) = get_satnogs_json(cfg, mut cache, norad_filter, alive_only, limit, now_s)
+        return json_response(code, body)
+    }
+
+    if req.path == "/api/wildfires" {
+        let area = extract_query_param(req.query, "region") ?? "world"
+        if !is_valid_region(area) {
+            return error_response(400u16, "INVALID_PARAMETER", "Unsupported region. Allowed: world, north_america, europe, asia, south_america, africa, oceania.")
+        }
+        let limit = match extract_query_param(req.query, "limit") {
+            .Some(raw) => match parse_limit(raw, 250u64, 500u64) {
+                .Some(n) => n,
+                .None => return error_response(400u16, "INVALID_PARAMETER", "Parameter 'limit' must be an integer between 1 and 500."),
+            },
+            .None => 250u64,
+        }
+        let (code, body) = get_wildfires_json(cfg, mut cache, area, limit, now_s)
+        return json_response(code, body)
+    }
+
+    if req.path == "/api/proxy/image" {
+        let layer = extract_query_param(req.query, "layer") ?? ""
+        if layer.is_empty() || !is_valid_layer(layer) {
+            return error_response(400u16, "UNSUPPORTED_LAYER", "Unsupported imagery layer. Allowed: true_color, infrared, night_lights, fire_thermal, goes19_geocolor, goes18_geocolor, goes19_ir, goes19_geocolor_hd, goes18_geocolor_hd, goes19_ir_hd.")
+        }
+        let force_refresh = match extract_query_param(req.query, "refresh") {
+            .Some("1") => true,
+            .Some("true") => true,
+            _ => false,
+        }
+        let date_mode = extract_query_param(req.query, "date") ?? "full_day"
+        if !is_valid_date_mode(date_mode) {
+            return error_response(400u16, "INVALID_PARAMETER", "Parameter 'date' must be 'full_day' or 'today'.")
+        }
+        let img = get_proxied_image(cfg, mut cache, layer, force_refresh, date_mode, now_s)
+        let headers: Vec<(str, str)> = Vec.new()
+        headers.push(("X-Orbital-Cache", img.cache_header.clone()))
+        if !img.date_header.is_empty() {
+            headers.push(("X-Orbital-Date", img.date_header))
+        }
+        if !img.last_updated_iso.is_empty() {
+            headers.push(("X-Orbital-Last-Updated", img.last_updated_iso))
+        }
+        let cc = if img.is_json_error || img.cache_header == "stale" {
+            "no-store"
+        } else {
+            "public, max-age=${img.max_age_s}"
+        }
+        return HttpResponse {
+            status_code: img.status_code,
+            content_type: img.content_type,
+            cache_control: cc,
+            body: move img.body,
+            extra_headers: move headers,
+        }
+    }
+
+    if req.path == "/api/stream" {
+        let feeds = build_feeds_status(cfg, cache, now_s)
+        let sw_event: Option<str> = match cache_find_index(cache, "swpc:all") {
+            .Some(idx) => {
+                match cache_get_text(cache, idx) {
+                    .Some(raw) => {
+                        let entry = cache.entries[idx]
+                        if entry.last_error.is_some() || now_s >= entry.expires_at_s {
+                            .Some(mark_swpc_stale_json(raw, entry.last_error ?? "Cached space weather snapshot expired."))
+                        } else {
+                            .Some(raw)
+                        }
+                    }
+                    .None => .None,
+                }
+            }
+            .None => .None,
+        }
+        let next_ref = match cache_find_index(cache, "img:true_color:full_day") {
+            .Some(idx) => utc_iso_from_epoch_s(cache.entries[idx].expires_at_s),
+            .None => utc_iso_from_epoch_s(now_s + cfg.earth_refresh_seconds),
+        }
+        let stream_body = build_sse_stream_body(
+            utc_iso_from_epoch_s(now_s),
+            next_ref,
+            cfg.earth_refresh_seconds,
+            std.json.encode(feeds),
+            sw_event,
+        )
+        let headers: Vec<(str, str)> = Vec.new()
+        headers.push(("X-Accel-Buffering", "no"))
+        return HttpResponse {
+            status_code: 200u16,
+            content_type: "text/event-stream; charset=utf-8",
+            cache_control: "no-cache",
+            body: std.bytes.of_str(stream_body),
+            extra_headers: move headers,
+        }
+    }
+
+    if is_api_path(req.path) {
+        return error_response(404u16, "NOT_FOUND", "API endpoint not found.")
+    }
+
+    // Static file fallback confined to web/
+    let asset = load_static_asset(cfg.web_root, req.path)
+    if asset.found {
+        let cc = if req.path == "/" || req.path.ends_with(".html") {
+            "no-cache"
+        } else {
+            "public, max-age=300"
+        }
+        HttpResponse {
+            status_code: 200u16,
+            content_type: asset.content_type,
+            cache_control: cc,
+            body: move asset.body,
+            extra_headers: Vec.new(),
+        }
+    } else {
+        error_response(404u16, "NOT_FOUND", "Static resource not found.")
+    }
+}

@@ -1,0 +1,318 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>ORBITAL PULSE — Mission Control</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <div id="app" class="app-shell">
+    <!-- Top Status Bar -->
+    <header class="topbar" role="banner">
+      <div class="topbar-left">
+        <button id="toggle-left-btn" class="icon-btn" type="button" aria-label="Toggle feeds and layers rail" aria-expanded="true" title="Layers & Feeds">
+          &#9776;
+        </button>
+        <div class="brand">
+          <span class="brand-dot" aria-hidden="true"></span>
+          <span class="brand-title">ORBITAL PULSE</span>
+        </div>
+        <span id="conn-badge" class="pill pill-muted" role="status" aria-live="polite">INIT</span>
+      </div>
+
+      <div class="topbar-center">
+        <div class="sync-group">
+          <span class="sync-label">EARTH SYNC</span>
+          <span id="earth-countdown" class="mono sync-time">30:00</span>
+          <div class="sync-bar" aria-hidden="true">
+            <div id="earth-progress" class="sync-bar-fill"></div>
+          </div>
+          <span id="imagery-vintage" class="pill pill-outline mono">GIBS --</span>
+          <button id="refresh-now-btn" class="action-btn" type="button" title="Force refresh Earth imagery (60s cooldown)">
+            Refresh Now
+          </button>
+        </div>
+      </div>
+
+      <div class="topbar-right">
+        <button id="autorotate-btn" class="icon-btn active" type="button" aria-label="Toggle globe auto-rotation" aria-pressed="true" title="Auto-rotate">
+          &#8635;
+        </button>
+        <span id="utc-clock" class="mono clock">--:--:-- UTC</span>
+        <button id="toggle-right-btn" class="icon-btn" type="button" aria-label="Toggle telemetry drawer" aria-expanded="true" title="Telemetry Drawer">
+          &#9703;
+        </button>
+      </div>
+    </header>
+
+    <!-- Full-Bleed 3D Earth Stage -->
+    <main class="stage" aria-label="Interactive 3D Earth visualization">
+      <div id="globe-container" class="globe-container"></div>
+
+      <div id="globe-banner" class="globe-banner hidden" role="status" aria-live="polite"></div>
+
+      <div id="selected-sat-chip" class="sat-chip hidden" aria-live="polite">
+        <span class="sat-chip-dot"></span>
+        <span id="sat-chip-name" class="mono">ISS (ZARYA)</span>
+        <span id="sat-chip-alt" class="mono muted">-- km</span>
+        <button id="sat-chip-clear" class="chip-close" type="button" aria-label="Clear selected satellite">&times;</button>
+      </div>
+
+      <div id="renderer-badge" class="renderer-badge mono">INIT 3D</div>
+    </main>
+
+    <!-- Collapsible Left Rail: Layers, Satellites, Feed Health, Catalog -->
+    <aside id="left-rail" class="rail rail-left" aria-label="Layers, satellites, and feed status">
+      <section class="panel-section">
+        <h2 class="section-title">EARTH LAYERS <span class="muted mono">30m</span></h2>
+        <div class="seg-toggle" role="group" aria-label="GIBS imagery coverage window">
+          <button type="button" class="seg-btn active" data-date-mode="full_day" aria-pressed="true" title="Latest completed 360° UTC day (yesterday)">Full Day</button>
+          <button type="button" class="seg-btn" data-date-mode="today" aria-pressed="false" title="Today's in-progress satellite swaths (UTC)">Today</button>
+        </div>
+        <div id="layer-radios" class="option-list" role="radiogroup" aria-label="Base Earth imagery layer">
+          <label class="option-row">
+            <input type="radio" name="base-layer" value="true_color" checked />
+            <span>True Color <small class="muted">VIIRS</small></span>
+          </label>
+          <label class="option-row">
+            <input type="radio" name="base-layer" value="infrared" />
+            <span>Infrared <small class="muted">Thermal</small></span>
+          </label>
+          <label class="option-row">
+            <input type="radio" name="base-layer" value="night_lights" />
+            <span>Night Lights <small class="muted">Black Marble</small></span>
+          </label>
+        </div>
+        <div class="overlay-control">
+          <label class="option-row">
+            <input type="checkbox" id="toggle-fire-overlay" />
+            <span>Fire Thermal Overlay <small class="muted">VIIRS</small></span>
+          </label>
+          <div class="slider-row">
+            <span class="muted mono">OPACITY</span>
+            <input id="fire-opacity" type="range" min="15" max="100" value="80" aria-label="Fire overlay opacity" />
+            <span id="fire-opacity-val" class="mono">80%</span>
+          </div>
+        </div>
+        <p id="earth-last-sync" class="meta-note mono">Last poll: --</p>
+      </section>
+
+      <section class="panel-section">
+        <h2 class="section-title">SATELLITE GROUPS <span id="sat-total-count" class="muted mono">0</span></h2>
+        <div class="option-list">
+          <label class="option-row group-row">
+            <input type="checkbox" class="sat-group-toggle" value="stations" checked />
+            <span class="swatch swatch-cyan"></span>
+            <span class="group-name">Stations <small class="muted">ISS / CSS</small></span>
+            <span id="count-stations" class="mono count-badge">0</span>
+          </label>
+          <label class="option-row group-row">
+            <input type="checkbox" class="sat-group-toggle" value="weather" checked />
+            <span class="swatch swatch-emerald"></span>
+            <span class="group-name">Weather</span>
+            <span id="count-weather" class="mono count-badge">0</span>
+          </label>
+          <label class="option-row group-row">
+            <input type="checkbox" class="sat-group-toggle" value="visual" />
+            <span class="swatch swatch-amber"></span>
+            <span class="group-name">Bright Visual</span>
+            <span id="count-visual" class="mono count-badge">0</span>
+          </label>
+          <label class="option-row group-row">
+            <input type="checkbox" class="sat-group-toggle" value="starlink" />
+            <span class="swatch swatch-slate"></span>
+            <span class="group-name">Starlink <small class="muted">300 cap</small></span>
+            <span id="count-starlink" class="mono count-badge">0</span>
+          </label>
+        </div>
+      </section>
+
+      <section class="panel-section">
+        <h2 class="section-title">
+          FEED HEALTH
+          <button id="reload-feeds-btn" class="mini-btn" type="button">Sync</button>
+        </h2>
+        <div id="feeds-list" class="feeds-list">
+          <div class="skeleton"></div>
+          <div class="skeleton"></div>
+        </div>
+      </section>
+
+      <section class="panel-section">
+        <details class="catalog-details">
+          <summary class="section-title summary-title">
+            COMMERCIAL CATALOG <span class="pill pill-enterprise">PAID</span>
+          </summary>
+          <p class="meta-note">Enterprise providers shown for discovery only — never mocked as live telemetry.</p>
+          <div id="catalog-list" class="catalog-list"></div>
+        </details>
+      </section>
+    </aside>
+
+    <!-- Collapsible Right Drawer: Satellite, GOES, Space Weather, Wildfires -->
+    <aside id="right-drawer" class="rail rail-right" aria-label="Telemetry and live imagery drawer">
+      <nav class="drawer-tabs" role="tablist" aria-label="Telemetry views">
+        <button class="tab-btn active" type="button" role="tab" aria-selected="true" data-tab="sat">SAT</button>
+        <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="goes">GOES</button>
+        <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="swpc">SWPC</button>
+        <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="fire">FIRMS</button>
+      </nav>
+
+      <!-- Tab: Satellite Telemetry & SatNOGS -->
+      <section id="tab-sat" class="tab-panel active" role="tabpanel">
+        <div id="sat-empty-state" class="sat-directory">
+          <div class="sat-dir-head">
+            <input id="sat-search" class="sat-search" type="search" placeholder="Search name or NORAD ID..." aria-label="Search satellites" autocomplete="off" />
+            <button id="select-iss-btn" class="mini-btn mono" type="button" title="Jump to ISS">ISS</button>
+          </div>
+          <div class="sat-dir-meta">
+            <span id="sat-dir-count" class="mono muted">Loading satellites...</span>
+            <span class="mono muted">Click any row</span>
+          </div>
+          <div id="sat-list" class="sat-list" role="listbox" aria-label="Loaded satellites"></div>
+        </div>
+        <div id="sat-detail" class="hidden">
+          <button id="sat-back-btn" class="link-btn mono" type="button">&larr; All Satellites</button>
+          <div class="detail-header">
+            <h3 id="sat-name" class="detail-title">--</h3>
+            <span id="sat-norad" class="pill pill-outline mono">NORAD --</span>
+          </div>
+          <div class="metrics-grid">
+            <div class="metric-card"><span class="metric-label">COUNTRY</span><span id="sat-country" class="metric-val mono">--</span></div>
+            <div class="metric-card"><span class="metric-label">COSPAR ID</span><span id="sat-cospar" class="metric-val mono">--</span></div>
+            <div class="metric-card"><span class="metric-label">LAT</span><span id="sat-lat" class="metric-val mono">--</span></div>
+            <div class="metric-card"><span class="metric-label">LON</span><span id="sat-lon" class="metric-val mono">--</span></div>
+            <div class="metric-card"><span class="metric-label">ALT</span><span id="sat-alt" class="metric-val mono">--</span></div>
+            <div class="metric-card"><span class="metric-label">VEL</span><span id="sat-vel" class="metric-val mono">--</span></div>
+            <div class="metric-card"><span class="metric-label">INCL</span><span id="sat-inc" class="metric-val mono">--</span></div>
+            <div class="metric-card"><span class="metric-label">PERIOD</span><span id="sat-period" class="metric-val mono">--</span></div>
+          </div>
+          <h4 class="subsection-title">SATNOGS TRANSMITTERS</h4>
+          <div id="tx-list" class="tx-list"></div>
+        </div>
+      </section>
+
+      <!-- Tab: GOES-19/18 Full Disk Previews -->
+      <section id="tab-goes" class="tab-panel" role="tabpanel">
+        <p class="meta-note">NOAA/NESDIS GOES Full Disk imagery (~10 min cadence) served via same-origin allowlisted proxy.</p>
+        <div id="goes-cards" class="goes-cards"></div>
+      </section>
+
+      <!-- Tab: NOAA SWPC Space Weather -->
+      <section id="tab-swpc" class="tab-panel" role="tabpanel">
+        <div class="swpc-header">
+          <span id="swpc-status-pill" class="pill pill-muted">LOADING</span>
+          <span id="swpc-updated" class="mono muted">--</span>
+        </div>
+        <div class="metrics-grid">
+          <div class="metric-card kp-card">
+            <span class="metric-label">PLANETARY KP</span>
+            <span id="swpc-kp" class="metric-val mono">--</span>
+            <span id="swpc-scale" class="pill pill-outline mono">--</span>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">X-RAY FLUX</span>
+            <span id="swpc-flare" class="metric-val mono">--</span>
+            <span id="swpc-flux" class="mono muted">--</span>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">SOLAR WIND</span>
+            <span id="swpc-speed" class="metric-val mono">--</span>
+            <span id="swpc-density" class="mono muted">--</span>
+          </div>
+          <div class="metric-card">
+            <span class="metric-label">TEMPERATURE</span>
+            <span id="swpc-temp" class="metric-val mono">--</span>
+            <span class="mono muted">K</span>
+          </div>
+        </div>
+        <div class="sparkline-box">
+          <span class="metric-label">KP INDEX TREND (RECENT 3-HR)</span>
+          <svg id="kp-sparkline" viewBox="0 0 260 64" class="sparkline" aria-label="Kp index sparkline"></svg>
+        </div>
+        <h4 class="subsection-title">ACTIVE ALERTS</h4>
+        <div id="swpc-alerts-list" class="alerts-list"></div>
+      </section>
+
+      <!-- Tab: NASA FIRMS Wildfires -->
+      <section id="tab-fire" class="tab-panel" role="tabpanel">
+        <div class="fire-controls">
+          <select id="firms-region-select" class="select-input" aria-label="Wildfire region">
+            <option value="world">World</option>
+            <option value="north_america">North America</option>
+            <option value="europe">Europe</option>
+            <option value="asia">Asia</option>
+            <option value="south_america">South America</option>
+            <option value="africa">Africa</option>
+            <option value="oceania">Oceania</option>
+          </select>
+          <button id="firms-reload-btn" class="mini-btn" type="button">Load</button>
+        </div>
+        <div id="firms-content" class="firms-content"></div>
+      </section>
+    </aside>
+
+    <!-- Bottom Ticker Bar -->
+    <footer class="tickerbar" role="contentinfo">
+      <div class="ticker-metrics mono">
+        <span>KP <strong id="tick-kp">--</strong></span>
+        <span class="sep">|</span>
+        <span>WIND <strong id="tick-wind">--</strong></span>
+        <span class="sep">|</span>
+        <span>XRAY <strong id="tick-xray">--</strong></span>
+        <span class="sep">|</span>
+        <span>SATS <strong id="tick-sats">0</strong></span>
+      </div>
+      <div class="ticker-stream" aria-live="polite">
+        <div id="ticker-content" class="ticker-content mono">Connecting to orbital-pulse telemetry...</div>
+      </div>
+    </footer>
+  </div>
+
+  <!-- Floating Satellite Popover Card -->
+  <div id="sat-popover" class="sat-popover hidden" role="dialog" aria-modal="false" aria-labelledby="pop-sat-name">
+    <div class="pop-head">
+      <div class="pop-title-wrap">
+        <span id="pop-group-dot" class="group-dot"></span>
+        <h3 id="pop-sat-name" class="pop-title">--</h3>
+      </div>
+      <button id="pop-close" class="icon-btn pop-close-btn" type="button" aria-label="Close satellite card">&times;</button>
+    </div>
+    <div class="pop-badges">
+      <span id="pop-group-badge" class="pill pill-outline mono">--</span>
+      <span id="pop-norad" class="pill pill-outline mono">NORAD --</span>
+      <span id="pop-status" class="pill pill-ok mono">IN ORBIT</span>
+    </div>
+    <div class="pop-grid">
+      <div class="pop-field"><span class="metric-label">COUNTRY</span><span id="pop-country" class="mono">Loading...</span></div>
+      <div class="pop-field"><span class="metric-label">LAUNCHED</span><span id="pop-launched" class="mono">--</span></div>
+      <div class="pop-field"><span class="metric-label">COSPAR ID</span><span id="pop-cospar" class="mono">--</span></div>
+      <div class="pop-field"><span class="metric-label">OPERATOR</span><span id="pop-operator" class="mono">--</span></div>
+      <div class="pop-field"><span class="metric-label">POSITION</span><span id="pop-pos" class="mono">--</span></div>
+      <div class="pop-field"><span class="metric-label">ALT / VEL</span><span id="pop-alt-vel" class="mono">--</span></div>
+      <div class="pop-field"><span class="metric-label">INCLINATION</span><span id="pop-inc" class="mono">--</span></div>
+      <div class="pop-field"><span class="metric-label">ORBIT PERIOD</span><span id="pop-period" class="mono">--</span></div>
+    </div>
+    <p id="pop-alt-names" class="meta-note mono hidden"></p>
+    <div class="pop-foot">
+      <a id="pop-website" class="pop-link mono hidden" target="_blank" rel="noopener noreferrer">Official Page &nearr;</a>
+      <button id="pop-open-drawer" class="mini-btn mono" type="button">Transmitters &rarr;</button>
+    </div>
+  </div>
+
+  <!-- Lightbox Modal for GOES Full Disk -->
+  <div id="img-modal" class="modal hidden" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+    <div class="modal-backdrop"></div>
+    <div class="modal-card">
+      <div class="modal-head">
+        <span id="modal-title" class="mono">GOES Full Disk</span>
+        <button id="modal-close" class="icon-btn" type="button" aria-label="Close preview">&times;</button>
+      </div>
+      <img id="modal-img" alt="Expanded satellite full disk view" decoding="async" width="1808" height="1808" />
+    </div>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

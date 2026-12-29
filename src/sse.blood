@@ -1,0 +1,42 @@
+namespace orbital_pulse
+
+/// Formats a single Server-Sent Events frame: `event: <name>\ndata: <json>\n\n`.
+pub fn format_sse_event(event_name: str, data_json: str) -> str {
+    let clean_name = if is_safe_ascii_token(event_name) {
+        event_name
+    } else {
+        "message"
+    }
+    let clean_data = data_json.replace("\r", "").replace("\n", " ")
+    "event: ${clean_name}\ndata: ${clean_data}\n\n"
+}
+
+pub fn format_sse_heartbeat() -> str {
+    ": ping\n\n"
+}
+
+pub fn format_sse_retry(ms: u64) -> str {
+    "retry: ${ms}\n\n"
+}
+
+pub fn build_sse_stream_body(
+    now_utc: str,
+    earth_next_refresh_utc: str,
+    refresh_interval_s: u64,
+    feeds_status_json: str,
+    space_weather_event_json: Option<str>,
+) -> str {
+    let b = std.bytes.Bytes.new()
+    b.push_str(format_sse_retry(15000u64))
+    let ready = "{\"now_utc\":${std.json.encode(now_utc)},\"earth_next_refresh_utc\":${std.json.encode(earth_next_refresh_utc)},\"refresh_interval_seconds\":${refresh_interval_s}}"
+    b.push_str(format_sse_event("ready", ready))
+    if space_weather_event_json is .Some(sw) {
+        b.push_str(format_sse_event("space_weather", sw))
+    }
+    b.push_str(format_sse_event("feeds_status", feeds_status_json))
+    b.push_str(format_sse_heartbeat())
+    match (try { b.into_str()? }) {
+        .Ok(s) => s,
+        .Err(_) => format_sse_heartbeat(),
+    }
+}

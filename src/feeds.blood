@@ -1,0 +1,890 @@
+namespace orbital_pulse
+
+pub struct ImageFetchResult {
+    pub status_code: u16,
+    pub content_type: str,
+    pub body: Vec<u8>,
+    pub cache_header: str,
+    pub date_header: str,
+    pub last_updated_iso: str,
+    pub max_age_s: u64,
+    pub is_json_error: bool,
+}
+
+struct FeedDescriptor {
+    id: str,
+    name: str,
+    tier: str,
+    cache_key: str,
+    ttl_s: u64,
+}
+
+priv fn cache_entry_status_item(
+    cache: CacheStore,
+    desc: FeedDescriptor,
+    now_s: u64,
+) -> FeedStatusItem {
+    let empty_env: Vec<str> = Vec.new()
+    match cache_find_index(cache, desc.cache_key) {
+        .None => FeedStatusItem {
+            id: desc.id.clone(),
+            name: desc.name.clone(),
+            tier: desc.tier.clone(),
+            required_env: move empty_env,
+            status: "idle",
+            configured: true,
+            last_updated: .None,
+            next_refresh_utc: .None,
+            ttl_seconds: desc.ttl_s,
+            item_count: 0u64,
+            error: .None,
+        },
+        .Some(idx) => {
+            let entry = cache.entries[idx]
+            let is_stale = entry.last_error.is_some()
+            let status_str = if is_stale {
+                "stale"
+            } else if now_s < entry.expires_at_s {
+                "ok"
+            } else {
+                "stale"
+            }
+            FeedStatusItem {
+                id: desc.id.clone(),
+                name: desc.name.clone(),
+                tier: desc.tier.clone(),
+                required_env: move empty_env,
+                status: status_str,
+                configured: true,
+                last_updated: .Some(entry.last_updated_iso.clone()),
+                next_refresh_utc: .Some(utc_iso_from_epoch_s(entry.expires_at_s)),
+                ttl_seconds: entry.ttl_seconds,
+                item_count: entry.item_count,
+                error: entry.last_error.clone(),
+            }
+        }
+    }
+}
+
+pub fn build_feeds_status(
+    cfg: Config,
+    cache: CacheStore,
+    now_s: u64,
+) -> FeedsStatusResponse {
+    let feeds: Vec<FeedStatusItem> = Vec.new()
+    feeds.push(cache_entry_status_item(cache, FeedDescriptor { id: "celestrak_stations", name: "CelesTrak Space Stations", tier: "zero_key", cache_key: "sat:stations", ttl_s: TTL_CELESTRAK_S }, now_s))
+    feeds.push(cache_entry_status_item(cache, FeedDescriptor { id: "celestrak_weather", name: "CelesTrak Weather Sats", tier: "zero_key", cache_key: "sat:weather", ttl_s: TTL_CELESTRAK_S }, now_s))
+    feeds.push(cache_entry_status_item(cache, FeedDescriptor { id: "celestrak_visual", name: "CelesTrak Bright Visual", tier: "zero_key", cache_key: "sat:visual", ttl_s: TTL_CELESTRAK_S }, now_s))
+    feeds.push(cache_entry_status_item(cache, FeedDescriptor { id: "celestrak_starlink", name: "CelesTrak Starlink (cap 300)", tier: "zero_key", cache_key: "sat:starlink", ttl_s: TTL_CELESTRAK_S }, now_s))
+    feeds.push(cache_entry_status_item(cache, FeedDescriptor { id: "noaa_swpc", name: "NOAA SWPC Space Weather", tier: "zero_key", cache_key: "swpc:all", ttl_s: TTL_SWPC_S }, now_s))
+    feeds.push(cache_entry_status_item(cache, FeedDescriptor { id: "nasa_gibs", name: "NASA GIBS Earth Composite", tier: "zero_key", cache_key: "img:true_color:full_day", ttl_s: cfg.earth_refresh_seconds }, now_s))
+    feeds.push(cache_entry_status_item(cache, FeedDescriptor { id: "noaa_goes", name: "NOAA GOES-19/18 Full Disk", tier: "zero_key", cache_key: "img:goes19_geocolor", ttl_s: cfg.earth_refresh_seconds }, now_s))
+    feeds.push(cache_entry_status_item(cache, FeedDescriptor { id: "satnogs_db", name: "SatNOGS DB Transmitters", tier: "zero_key", cache_key: "satnogs:all", ttl_s: TTL_SATNOGS_S }, now_s))
+
+    // Env-key adapters: honest unconfigured state when keys are missing
+    if firms_configured(cfg) {
+        let item = cache_entry_status_item(cache, FeedDescriptor { id: "nasa_firms", name: "NASA FIRMS Active Fires", tier: "env_key", cache_key: "firms:world", ttl_s: TTL_FIRMS_S }, now_s)
+        let req: Vec<str> = Vec.new()
+        req.push("FIRMS_MAP_KEY")
+        feeds.push(FeedStatusItem {
+            id: item.id,
+            name: item.name,
+            tier: item.tier,
+            required_env: move req,
+            status: item.status,
+            configured: true,
+            last_updated: item.last_updated,
+            next_refresh_utc: item.next_refresh_utc,
+            ttl_seconds: item.ttl_seconds,
+            item_count: item.item_count,
+            error: item.error,
+        })
+    } else {
+        let req: Vec<str> = Vec.new()
+        req.push("FIRMS_MAP_KEY")
+        feeds.push(FeedStatusItem {
+            id: "nasa_firms",
+            name: "NASA FIRMS Active Fires",
+            tier: "env_key",
+            required_env: move req,
+            status: "unconfigured",
+            configured: false,
+            last_updated: .None,
+            next_refresh_utc: .None,
+            ttl_seconds: TTL_FIRMS_S,
+            item_count: 0u64,
+            error: .Some("Missing FIRMS_MAP_KEY environment variable."),
+        })
+    }
+
+    let cop_req: Vec<str> = Vec.new()
+    cop_req.push("COPERNICUS_CLIENT_ID")
+    cop_req.push("COPERNICUS_CLIENT_SECRET")
+    let cop_ok = copernicus_configured(cfg)
+    feeds.push(FeedStatusItem {
+        id: "copernicus_cdse",
+        name: "Copernicus Data Space",
+        tier: "env_key",
+        required_env: move cop_req,
+        status: if cop_ok { "configured_stub" } else { "unconfigured" },
+        configured: cop_ok,
+        last_updated: .None,
+        next_refresh_utc: .None,
+        ttl_seconds: 3600u64,
+        item_count: 0u64,
+        error: if cop_ok {
+            .Some("Credentials detected; OAuth Sentinel-2 STAC query adapter scheduled for next sprint.")
+        } else {
+            .Some("Missing COPERNICUS_CLIENT_ID / COPERNICUS_CLIENT_SECRET.")
+        },
+    })
+
+    let mos_req: Vec<str> = Vec.new()
+    mos_req.push("MOSDAC_USER")
+    mos_req.push("MOSDAC_PASS")
+    let mos_ok = mosdac_configured(cfg)
+    feeds.push(FeedStatusItem {
+        id: "isro_mosdac",
+        name: "ISRO MOSDAC",
+        tier: "env_key",
+        required_env: move mos_req,
+        status: if mos_ok { "configured_stub" } else { "unconfigured" },
+        configured: mos_ok,
+        last_updated: .None,
+        next_refresh_utc: .None,
+        ttl_seconds: 3600u64,
+        item_count: 0u64,
+        error: if mos_ok {
+            .Some("Credentials detected; INSAT-3D product adapter scheduled for next sprint.")
+        } else {
+            .Some("Missing MOSDAC_USER / MOSDAC_PASS.")
+        },
+    })
+
+    FeedsStatusResponse {
+        now_utc: utc_iso_from_epoch_s(now_s),
+        feeds: move feeds,
+    }
+}
+
+pub fn get_satellites_json(
+    cfg: Config,
+    mut cache: CacheStore,
+    group: str,
+    limit: u64,
+    now_s: u64,
+) -> (u16, str) needs { std.sys.Process } {
+    let key = "sat:${group}"
+    let now_iso = utc_iso_from_epoch_s(now_s)
+    let secrets = collect_secrets(cfg)
+
+    // Cache stores full raw GP JSON normalized up to 500 items; slice per requested limit.
+    let raw_json_opt: Option<(str, str, bool, Option<str>)> = match cache_get_fresh(cache, key, now_s) {
+        .Some(idx) => {
+            match cache_get_text(cache, idx) {
+                .Some(s) => .Some((s, cache.entries[idx].last_updated_iso.clone(), false, .None)),
+                .None => .None,
+            }
+        }
+        .None => {
+            let url = match celestrak_upstream_url(group) {
+                .Some(u) => u,
+                .None => return (400u16, format_error_json("INVALID_PARAMETER", "Unsupported satellite group.")),
+            }
+            match fetch_https_text(url, MAX_JSON_BYTES, secrets.view_of()) {
+                .Ok(raw) => {
+                    let parsed_check = parse_celestrak_gp(raw, group, 500u64, now_iso, TTL_CELESTRAK_S)
+                    if parsed_check.status == "ok" {
+                        let stored = std.bytes.of_str(raw)
+                        cache_put(
+                            mut cache,
+                            key,
+                            move stored,
+                            "application/json; charset=utf-8",
+                            now_s,
+                            TTL_CELESTRAK_S,
+                            now_iso,
+                            "",
+                            parsed_check.total_available,
+                        )
+                        .Some((raw, now_iso, false, .None))
+                    } else {
+                        let err_msg = parsed_check.error ?? "Failed to parse CelesTrak response."
+                        cache_mark_error(mut cache, key, err_msg)
+                        match cache_find_index(cache, key) {
+                            .Some(idx) => {
+                                match cache_get_text(cache, idx) {
+                                    .Some(s) => .Some((s, cache.entries[idx].last_updated_iso.clone(), true, .Some(err_msg))),
+                                    .None => .None,
+                                }
+                            }
+                            .None => .None,
+                        }
+                    }
+                }
+                .Err(err_msg) => {
+                    cache_mark_error(mut cache, key, err_msg)
+                    match cache_find_index(cache, key) {
+                        .Some(idx) => {
+                            match cache_get_text(cache, idx) {
+                                .Some(s) => .Some((s, cache.entries[idx].last_updated_iso.clone(), true, .Some(err_msg))),
+                                .None => .None,
+                            }
+                        }
+                        .None => .None,
+                    }
+                }
+            }
+        }
+    }
+
+    match raw_json_opt {
+        .Some((raw, ts, is_stale, err_opt)) => {
+            let resp = parse_celestrak_gp(raw, group, limit, ts, TTL_CELESTRAK_S)
+            if is_stale {
+                let stale_resp = SatellitesResponse {
+                    status: "stale",
+                    source: resp.source,
+                    group: resp.group,
+                    last_updated: resp.last_updated,
+                    cache_ttl_seconds: resp.cache_ttl_seconds,
+                    total_available: resp.total_available,
+                    returned_count: resp.returned_count,
+                    truncated: resp.truncated,
+                    error: err_opt,
+                    satellites: move resp.satellites,
+                }
+                (200u16, std.json.encode(stale_resp))
+            } else {
+                (200u16, std.json.encode(resp))
+            }
+        }
+        .None => {
+            let err_resp = SatellitesResponse {
+                status: "error",
+                source: "celestrak",
+                group: group.clone(),
+                last_updated: .None,
+                cache_ttl_seconds: TTL_CELESTRAK_S,
+                total_available: 0u64,
+                returned_count: 0u64,
+                truncated: false,
+                error: .Some("CelesTrak upstream unavailable and no cached orbital elements exist."),
+                satellites: Vec.new(),
+            }
+            (502u16, std.json.encode(err_resp))
+        }
+    }
+}
+
+pub fn mark_swpc_stale_json(raw_json: str, err_msg: str) -> str {
+    let decoded: Option<SpaceWeatherResponse> = try { std.json.decode<SpaceWeatherResponse>(raw_json)? }
+    match decoded {
+        .Some(prev) => {
+            let stale = SpaceWeatherResponse {
+                status: "stale",
+                source: prev.source,
+                last_updated: prev.last_updated,
+                cache_ttl_seconds: prev.cache_ttl_seconds,
+                error: .Some(err_msg.clone()),
+                solar_wind: move prev.solar_wind,
+                kp_index: move prev.kp_index,
+                xray_flux: move prev.xray_flux,
+                alerts: move prev.alerts,
+                subfeed_errors: move prev.subfeed_errors,
+            }
+            std.json.encode(stale)
+        }
+        .None => raw_json.clone(),
+    }
+}
+
+pub fn get_space_weather_json(
+    cfg: Config,
+    mut cache: CacheStore,
+    now_s: u64,
+) -> (u16, str) needs { std.sys.Process } {
+    let key = "swpc:all"
+    if cache_get_fresh(cache, key, now_s) is .Some(idx) {
+        if cache_get_text(cache, idx) is .Some(s) {
+            return (200u16, s)
+        }
+    }
+
+    let now_iso = utc_iso_from_epoch_s(now_s)
+    let secrets = collect_secrets(cfg)
+    let sw_opt: Option<SolarWind> = .None
+    let kp_opt: Option<KpIndex> = .None
+    let xr_opt: Option<XrayFlux> = .None
+    let alerts: Vec<SwpcAlert> = Vec.new()
+    let sw_err: Option<str> = .None
+    let kp_err: Option<str> = .None
+    let xr_err: Option<str> = .None
+    let al_err: Option<str> = .None
+    let ok_count: u64 = 0u64
+
+    match fetch_https_text("https://services.swpc.noaa.gov/json/rtsw/rtsw_wind_1m.json", MAX_JSON_BYTES, secrets.view_of()) {
+        .Ok(raw) => {
+            sw_opt = parse_swpc_solar_wind(raw)
+            if sw_opt.is_some() {
+                ok_count = ok_count + 1u64
+            } else {
+                sw_err = .Some("No valid solar wind rows returned.")
+            }
+        }
+        .Err(e) => {
+            sw_err = .Some(e)
+        }
+    }
+
+    match fetch_https_text("https://services.swpc.noaa.gov/products/noaa-planetary-k-index.json", MAX_JSON_BYTES, secrets.view_of()) {
+        .Ok(raw) => {
+            kp_opt = parse_swpc_kp(raw)
+            if kp_opt.is_some() {
+                ok_count = ok_count + 1u64
+            } else {
+                kp_err = .Some("No valid planetary K-index rows returned.")
+            }
+        }
+        .Err(e) => {
+            kp_err = .Some(e)
+        }
+    }
+
+    match fetch_https_text("https://services.swpc.noaa.gov/json/goes/primary/xrays-6-hour.json", MAX_JSON_BYTES, secrets.view_of()) {
+        .Ok(raw) => {
+            xr_opt = parse_swpc_xray(raw)
+            if xr_opt.is_some() {
+                ok_count = ok_count + 1u64
+            } else {
+                xr_err = .Some("No valid GOES X-ray flux rows returned.")
+            }
+        }
+        .Err(e) => {
+            xr_err = .Some(e)
+        }
+    }
+
+    match fetch_https_text("https://services.swpc.noaa.gov/products/alerts.json", MAX_JSON_BYTES, secrets.view_of()) {
+        .Ok(raw) => {
+            alerts = parse_swpc_alerts(raw, 15u64)
+            ok_count = ok_count + 1u64
+        }
+        .Err(e) => {
+            al_err = .Some(e)
+        }
+    }
+
+    if ok_count == 0u64 {
+        let err_msg = "All NOAA SWPC sub-feeds failed."
+        cache_mark_error(mut cache, key, err_msg)
+        if cache_find_index(cache, key) is .Some(idx) {
+            if cache_get_text(cache, idx) is .Some(prev) {
+                return (200u16, mark_swpc_stale_json(prev, err_msg))
+            }
+        }
+        let empty = SpaceWeatherResponse {
+            status: "error",
+            source: "noaa_swpc",
+            last_updated: .None,
+            cache_ttl_seconds: TTL_SWPC_S,
+            error: .Some(err_msg),
+            solar_wind: .None,
+            kp_index: .None,
+            xray_flux: .None,
+            alerts: Vec.new(),
+            subfeed_errors: SubfeedErrors {
+                solar_wind: sw_err,
+                kp_index: kp_err,
+                xray_flux: xr_err,
+                alerts: al_err,
+            },
+        }
+        return (502u16, std.json.encode(empty))
+    }
+
+    let status_str = if ok_count == 4u64 { "ok" } else { "degraded" }
+    let summary_err: Option<str> = if ok_count == 4u64 {
+        .None
+    } else {
+        .Some("One or more NOAA SWPC sub-feeds unavailable.")
+    }
+    let alert_count = alerts.len()
+    let resp = SpaceWeatherResponse {
+        status: status_str,
+        source: "noaa_swpc",
+        last_updated: .Some(now_iso.clone()),
+        cache_ttl_seconds: TTL_SWPC_S,
+        error: summary_err,
+        solar_wind: move sw_opt,
+        kp_index: move kp_opt,
+        xray_flux: move xr_opt,
+        alerts: move alerts,
+        subfeed_errors: SubfeedErrors {
+            solar_wind: sw_err,
+            kp_index: kp_err,
+            xray_flux: xr_err,
+            alerts: al_err,
+        },
+    }
+    let encoded = std.json.encode(resp)
+    let stored = std.bytes.of_str(encoded)
+    cache_put(
+        mut cache,
+        key,
+        move stored,
+        "application/json; charset=utf-8",
+        now_s,
+        TTL_SWPC_S,
+        now_iso,
+        "",
+        alert_count,
+    )
+    (200u16, encoded)
+}
+
+pub fn get_satnogs_json(
+    cfg: Config,
+    mut cache: CacheStore,
+    norad_filter: Option<u64>,
+    alive_only: bool,
+    limit: u64,
+    now_s: u64,
+) -> (u16, str) needs { std.sys.Process } {
+    // Always cache a single global snapshot to prevent cache thrashing via arbitrary norad_cat_id values.
+    let key = "satnogs:all"
+    let now_iso = utc_iso_from_epoch_s(now_s)
+    let secrets = collect_secrets(cfg)
+
+    let raw_opt: Option<(str, str, bool, Option<str>)> = match cache_get_fresh(cache, key, now_s) {
+        .Some(idx) => {
+            match cache_get_text(cache, idx) {
+                .Some(s) => .Some((s, cache.entries[idx].last_updated_iso.clone(), false, .None)),
+                .None => .None,
+            }
+        }
+        .None => {
+            let url = "https://db.satnogs.org/api/transmitters/?format=json"
+            match fetch_https_text(url, MAX_JSON_BYTES, secrets.view_of()) {
+                .Ok(raw) => {
+                    let check = parse_satnogs_transmitters(raw, .None, false, 100u64, now_iso, TTL_SATNOGS_S)
+                    if check.status == "ok" {
+                        let stored = std.bytes.of_str(raw)
+                        cache_put(
+                            mut cache,
+                            key,
+                            move stored,
+                            "application/json; charset=utf-8",
+                            now_s,
+                            TTL_SATNOGS_S,
+                            now_iso,
+                            "",
+                            check.returned_count,
+                        )
+                        .Some((raw, now_iso, false, .None))
+                    } else {
+                        let err_msg = check.error ?? "Invalid SatNOGS JSON."
+                        cache_mark_error(mut cache, key, err_msg)
+                        match cache_find_index(cache, key) {
+                            .Some(idx) => {
+                                match cache_get_text(cache, idx) {
+                                    .Some(s) => .Some((s, cache.entries[idx].last_updated_iso.clone(), true, .Some(err_msg))),
+                                    .None => .None,
+                                }
+                            }
+                            .None => .None,
+                        }
+                    }
+                }
+                .Err(err_msg) => {
+                    cache_mark_error(mut cache, key, err_msg)
+                    match cache_find_index(cache, key) {
+                        .Some(idx) => {
+                            match cache_get_text(cache, idx) {
+                                .Some(s) => .Some((s, cache.entries[idx].last_updated_iso.clone(), true, .Some(err_msg))),
+                                .None => .None,
+                            }
+                        }
+                        .None => .None,
+                    }
+                }
+            }
+        }
+    }
+
+    match raw_opt {
+        .Some((raw, ts, is_stale, err_opt)) => {
+            let resp = parse_satnogs_transmitters(raw, norad_filter, alive_only, limit, ts, TTL_SATNOGS_S)
+            if is_stale {
+                let stale_resp = TransmittersResponse {
+                    status: "stale",
+                    source: resp.source,
+                    last_updated: resp.last_updated,
+                    cache_ttl_seconds: resp.cache_ttl_seconds,
+                    returned_count: resp.returned_count,
+                    error: err_opt,
+                    transmitters: move resp.transmitters,
+                }
+                (200u16, std.json.encode(stale_resp))
+            } else {
+                (200u16, std.json.encode(resp))
+            }
+        }
+        .None => {
+            let empty_txs: Vec<Transmitter> = Vec.new()
+            let empty = TransmittersResponse {
+                status: "error",
+                source: "satnogs_db",
+                last_updated: .None,
+                cache_ttl_seconds: TTL_SATNOGS_S,
+                returned_count: 0u64,
+                error: .Some("SatNOGS DB upstream unavailable and no cache present."),
+                transmitters: move empty_txs,
+            }
+            let encoded_err = std.json.encode(empty)
+            (502u16, encoded_err)
+        }
+    }
+}
+
+/// Fetches and caches (bounded 12-entry LRU prefix) SatNOGS satellite metadata (country, operator, launch date).
+pub fn get_satnogs_satellite_json(
+    cfg: Config,
+    mut cache: CacheStore,
+    norad_id: u64,
+    now_s: u64,
+) -> (u16, str) needs { std.sys.Process } {
+    let key = "sat_prof:${norad_id}"
+    if cache_get_fresh(cache, key, now_s) is .Some(idx) {
+        if cache_get_text(cache, idx) is .Some(s) {
+            return (200u16, s)
+        }
+    }
+
+    let now_iso = utc_iso_from_epoch_s(now_s)
+    let secrets = collect_secrets(cfg)
+    let url = "https://db.satnogs.org/api/satellites/?norad_cat_id=${norad_id}"
+    match fetch_https_text(url, 262144u64, secrets.view_of()) {
+        .Ok(raw) => {
+            let prof = parse_satnogs_satellite(raw, norad_id)
+            let encoded = std.json.encode(prof)
+            if prof.status == "ok" || prof.status == "not_found" {
+                let stored = std.bytes.of_str(encoded)
+                cache_put_capped_prefix(
+                    mut cache,
+                    "sat_prof:",
+                    12u64,
+                    key,
+                    move stored,
+                    "application/json; charset=utf-8",
+                    now_s,
+                    86400u64,
+                    now_iso,
+                    "",
+                    1u64,
+                )
+            }
+            (200u16, encoded)
+        }
+        .Err(err_msg) => {
+            let err_prof = SatelliteProfileResponse {
+                status: "error",
+                source: "satnogs",
+                norad_cat_id: norad_id,
+                name: .None,
+                alt_names: .None,
+                countries: .None,
+                operator: .None,
+                sat_status: .None,
+                launched: .None,
+                website: .None,
+                error: .Some(err_msg),
+            }
+            (502u16, std.json.encode(err_prof))
+        }
+    }
+}
+
+pub fn get_wildfires_json(
+    cfg: Config,
+    mut cache: CacheStore,
+    r#region: str,
+    limit: u64,
+    now_s: u64,
+) -> (u16, str) needs { std.sys.Process, std.sys.Clock } {
+    if !firms_configured(cfg) {
+        let req: Vec<str> = Vec.new()
+        req.push("FIRMS_MAP_KEY")
+        let uncfg = WildfiresResponse {
+            status: "unconfigured",
+            source: "nasa_firms",
+            last_updated: .None,
+            cache_ttl_seconds: TTL_FIRMS_S,
+            required_env: move req,
+            error: .Some("NASA FIRMS requires FIRMS_MAP_KEY. Set the env var and restart, or enable the GIBS fire_thermal imagery overlay."),
+            r#region: r#region.clone(),
+            hotspots: Vec.new(),
+        }
+        return (200u16, std.json.encode(uncfg))
+    }
+
+    let api_key = cfg.firms_map_key ?? ""
+    let url = match firms_upstream_url(api_key, r#region) {
+        .Some(u) => u,
+        .None => return (400u16, format_error_json("INVALID_PARAMETER", "Unsupported wildfire region.")),
+    }
+
+    let key = "firms:${r#region}"
+    let now_iso = utc_iso_from_epoch_s(now_s)
+    let secrets = collect_secrets(cfg)
+
+    if cache_get_fresh(cache, key, now_s) is .Some(idx) {
+        if cache_get_text(cache, idx) is .Some(csv) {
+            let resp = parse_firms_csv(csv, r#region, limit, cache.entries[idx].last_updated_iso, TTL_FIRMS_S)
+            return (200u16, std.json.encode(resp))
+        }
+    }
+
+    let res = fetch_https_bytes_secret_url(url, MAX_JSON_BYTES, secrets.view_of())
+    let fetch_err = res.error.clone()
+    if res.ok {
+        match (try { std.text.from_utf8_slice(res.body.view_of())? }) {
+            .Ok(csv) => {
+                let parsed = parse_firms_csv(csv, r#region, limit, now_iso, TTL_FIRMS_S)
+                if parsed.status == "ok" {
+                    let stored = std.bytes.of_str(csv)
+                    cache_put(
+                        mut cache,
+                        key,
+                        move stored,
+                        "text/csv; charset=utf-8",
+                        now_s,
+                        TTL_FIRMS_S,
+                        now_iso,
+                        utc_date_from_epoch_s(now_s),
+                        parsed.hotspots.len(),
+                    )
+                    return (200u16, std.json.encode(parsed))
+                } else {
+                    fetch_err = parsed.error ?? "Malformed FIRMS CSV response."
+                }
+            }
+            .Err(_) => {
+                fetch_err = "NASA FIRMS response was not valid UTF-8."
+            }
+        }
+    }
+
+    let safe_err = redact_secrets(fetch_err, secrets.view_of())
+    cache_mark_error(mut cache, key, safe_err)
+    if cache_find_index(cache, key) is .Some(idx) {
+        if cache_get_text(cache, idx) is .Some(csv) {
+            let prev = parse_firms_csv(csv, r#region, limit, cache.entries[idx].last_updated_iso, TTL_FIRMS_S)
+            let stale_resp = WildfiresResponse {
+                status: "stale",
+                source: prev.source,
+                last_updated: prev.last_updated,
+                cache_ttl_seconds: prev.cache_ttl_seconds,
+                required_env: move prev.required_env,
+                error: .Some(safe_err),
+                r#region: prev.r#region,
+                hotspots: move prev.hotspots,
+            }
+            return (200u16, std.json.encode(stale_resp))
+        }
+    }
+
+    let req: Vec<str> = Vec.new()
+    req.push("FIRMS_MAP_KEY")
+    let err_resp = WildfiresResponse {
+        status: "error",
+        source: "nasa_firms",
+        last_updated: .None,
+        cache_ttl_seconds: TTL_FIRMS_S,
+        required_env: move req,
+        error: .Some(safe_err),
+        r#region: r#region.clone(),
+        hotspots: Vec.new(),
+    }
+    (502u16, std.json.encode(err_resp))
+}
+
+fn clone_bytes(xs: [u8]) -> Vec<u8> {
+    let out = std.bytes.Bytes.with_capacity(xs.len())
+    out.push_bytes(xs)
+    out.into_vec()
+}
+
+pub fn get_proxied_image(
+    cfg: Config,
+    mut cache: CacheStore,
+    layer: str,
+    force_refresh: bool,
+    date_mode: str,
+    now_s: u64,
+) -> ImageFetchResult needs { std.sys.Process } {
+    if !is_valid_layer(layer) {
+        let err_json = std.bytes.of_str(format_error_json("UNSUPPORTED_LAYER", "Unsupported imagery layer ID."))
+        return ImageFetchResult {
+            status_code: 400u16,
+            content_type: "application/json; charset=utf-8",
+            body: move err_json,
+            cache_header: "bypass",
+            date_header: "",
+            last_updated_iso: "",
+            max_age_s: 0u64,
+            is_json_error: true,
+        }
+    }
+
+    let eff_mode = if layer_is_gibs_daily(layer) && date_mode == "today" {
+        "today"
+    } else {
+        "full_day"
+    }
+    let key = if layer_is_gibs_daily(layer) {
+        "img:${layer}:${eff_mode}"
+    } else {
+        "img:${layer}"
+    }
+    let fail_key = if layer_is_gibs_daily(layer) {
+        "img_fail:${layer}:${eff_mode}"
+    } else {
+        "img_fail:${layer}"
+    }
+    let expected_ct = layer_content_type(layer)
+    let had_entry = cache_find_index(cache, key).is_some()
+    let allow_refresh = force_refresh && cache_can_manual_refresh(cache, key, now_s)
+
+    if !allow_refresh {
+        if cache_get_fresh(cache, key, now_s) is .Some(idx) {
+            let entry = cache.entries[idx]
+            return ImageFetchResult {
+                status_code: 200u16,
+                content_type: entry.content_type.clone(),
+                body: clone_bytes(entry.body.view_of()),
+                cache_header: "hit",
+                date_header: entry.meta_date.clone(),
+                last_updated_iso: entry.last_updated_iso.clone(),
+                max_age_s: cache_remaining_ttl(entry, now_s),
+                is_json_error: false,
+            }
+        }
+        // Short failure cooldown prevents hammering upstream on repeated errors.
+        if cache_get_fresh(cache, fail_key, now_s).is_some() {
+            if cache_find_index(cache, key) is .Some(idx) {
+                let entry = cache.entries[idx]
+                return ImageFetchResult {
+                    status_code: 200u16,
+                    content_type: entry.content_type.clone(),
+                    body: clone_bytes(entry.body.view_of()),
+                    cache_header: "stale",
+                    date_header: entry.meta_date.clone(),
+                    last_updated_iso: entry.last_updated_iso.clone(),
+                    max_age_s: 0u64,
+                    is_json_error: false,
+                }
+            }
+            let err_json = std.bytes.of_str(format_error_json("UPSTREAM_ERROR", "Imagery layer temporarily unavailable (cooldown active)."))
+            return ImageFetchResult {
+                status_code: 502u16,
+                content_type: "application/json; charset=utf-8",
+                body: move err_json,
+                cache_header: "cooldown",
+                date_header: utc_date_from_epoch_s(now_s),
+                last_updated_iso: "",
+                max_age_s: 0u64,
+                is_json_error: true,
+            }
+        }
+    }
+
+    let today = utc_date_from_epoch_s(now_s)
+    let yesterday = utc_yesterday_date_from_epoch_s(now_s)
+    let now_iso = utc_iso_from_epoch_s(now_s)
+    let secrets = collect_secrets(cfg)
+    let primary_date = if layer_is_gibs_daily(layer) && eff_mode == "full_day" {
+        yesterday.clone()
+    } else {
+        today.clone()
+    }
+    let chosen_date = primary_date.clone()
+    let fetched_bytes: Option<Vec<u8>> = .None
+
+    if image_layer_upstream_url(layer, primary_date) is .Some(primary_url) {
+        let resp = fetch_https_bytes(primary_url, MAX_IMAGE_BYTES, secrets.view_of())
+        let min_size = if layer == "true_color" || layer == "infrared" {
+            MIN_GIBS_IMAGE_BYTES
+        } else {
+            128u64
+        }
+        if resp.ok && resp.body.len() >= min_size && is_valid_image_magic(resp.body.view_of(), expected_ct) {
+            fetched_bytes = .Some(move resp.body)
+        } else if layer_is_gibs_daily(layer) && eff_mode == "today" {
+            // Auto-fallback to yesterday UTC when today's global composite isn't published yet.
+            if image_layer_upstream_url(layer, yesterday) is .Some(fb_url) {
+                let fb_resp = fetch_https_bytes(fb_url, MAX_IMAGE_BYTES, secrets.view_of())
+                if fb_resp.ok && fb_resp.body.len() >= min_size && is_valid_image_magic(fb_resp.body.view_of(), expected_ct) {
+                    chosen_date = yesterday
+                    fetched_bytes = .Some(move fb_resp.body)
+                }
+            }
+        }
+    }
+
+    if fetched_bytes is .Some(img) {
+        let copy = clone_bytes(img.view_of())
+        cache_put(
+            mut cache,
+            key,
+            move img,
+            expected_ct,
+            now_s,
+            cfg.earth_refresh_seconds,
+            now_iso,
+            chosen_date,
+            1u64,
+        )
+        return ImageFetchResult {
+            status_code: 200u16,
+            content_type: expected_ct,
+            body: move copy,
+            cache_header: if allow_refresh && had_entry { "refreshed" } else { "miss" },
+            date_header: chosen_date.clone(),
+            last_updated_iso: now_iso,
+            max_age_s: cfg.earth_refresh_seconds,
+            is_json_error: false,
+        }
+    }
+
+    let marker = std.bytes.of_str("fail")
+    cache_put(mut cache, fail_key, move marker, "text/plain", now_s, 30u64, now_iso, today, 0u64)
+    cache_mark_error(mut cache, key, "Upstream imagery unavailable.")
+    if classify_upstream_failure(cache, key) == .StaleFallback {
+        if cache_find_index(cache, key) is .Some(idx) {
+            let entry = cache.entries[idx]
+            return ImageFetchResult {
+                status_code: 200u16,
+                content_type: entry.content_type.clone(),
+                body: clone_bytes(entry.body.view_of()),
+                cache_header: "stale",
+                date_header: entry.meta_date.clone(),
+                last_updated_iso: entry.last_updated_iso.clone(),
+                max_age_s: 0u64,
+                is_json_error: false,
+            }
+        }
+    }
+
+    let err_json = std.bytes.of_str(format_error_json("UPSTREAM_ERROR", "Imagery layer temporarily unavailable from upstream."))
+    ImageFetchResult {
+        status_code: 502u16,
+        content_type: "application/json; charset=utf-8",
+        body: move err_json,
+        cache_header: "error",
+        date_header: today,
+        last_updated_iso: "",
+        max_age_s: 0u64,
+        is_json_error: true,
+    }
+}

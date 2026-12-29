@@ -1,0 +1,154 @@
+namespace orbital_pulse
+
+test "http request line parsing splits path and query" {
+    let req = parse_http_request_line("GET /api/satellites?group=starlink&limit=100 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+    assert req.is_some()
+    if req is .Some(r) {
+        assert r.method == "GET"
+        assert r.path == "/api/satellites"
+        assert r.query == "group=starlink&limit=100"
+    }
+    assert parse_http_request_line("BAD").is_none()
+    assert parse_http_request_line("GET relative HTTP/1.1").is_none()
+    assert parse_http_request_line("GET /api/health").is_none()
+    assert parse_http_request_line("GET /api/health HTTP/9.9").is_none()
+    assert parse_http_request_line("GET /api/health EXTRA HTTP/1.1").is_none()
+    assert parse_http_request_line("GET /api/health\tX HTTP/1.1").is_none()
+}
+
+test "sse formatting follows event stream framing spec" {
+    let frame = format_sse_event("space_weather", "{\"kp\":2.5}")
+    assert frame == "event: space_weather\ndata: {\"kp\":2.5}\n\n"
+    assert format_sse_heartbeat() == ": ping\n\n"
+    assert format_sse_retry(15000u64) == "retry: 15000\n\n"
+    let sanitized = format_sse_event("bad name!", "{\"a\":1\n\"b\":2}")
+    assert sanitized.starts_with("event: message\ndata: ")
+}
+
+test "http response serialization includes required security headers" {
+    let resp = json_response(200u16, "{\"ok\":true}")
+    let wire_bytes = serialize_http_response(resp)
+    let wire = std.text.from_utf8_slice(wire_bytes.view_of())?
+    assert wire.contains("HTTP/1.1 200 OK\r\n")
+    assert wire.contains("X-Content-Type-Options: nosniff\r\n")
+    assert wire.contains("Referrer-Policy: no-referrer\r\n")
+    assert wire.contains("X-Frame-Options: DENY\r\n")
+    assert wire.contains("Content-Security-Policy:")
+    assert !wire.contains("'unsafe-inline'")
+    assert wire.contains("style-src 'self'")
+    assert wire.contains("Cache-Control: no-store\r\n")
+
+    let head_resp = json_response(200u16, "{\"ok\":true}")
+    let head_bytes = serialize_http_response_mode(head_resp, false)
+    let head_wire = std.text.from_utf8_slice(head_bytes.view_of())?
+    assert head_wire.contains("Content-Length: 11\r\n")
+    assert head_wire.ends_with("\r\n\r\n")
+}
+
+test "router enforces 405 on POST and returns expected responses on pure routes" {
+    provide { std.sys.Host } {
+        let cfg = default_config()
+        let cache = default_cache_store()
+
+        let post_resp = route_request(
+            HttpRequest { method: "POST", path: "/api/health", query: "" },
+            cfg,
+            mut cache,
+            1767225500u64,
+            1767225600u64,
+        )
+        assert post_resp.status_code == 405u16
+
+        let health = route_request(
+            HttpRequest { method: "GET", path: "/api/health", query: "" },
+            cfg,
+            mut cache,
+            1767225500u64,
+            1767225600u64,
+        )
+        assert health.status_code == 200u16
+        let htext = std.text.from_utf8_slice(health.body.view_of())?
+        assert htext.contains("\"uptime_seconds\":100")
+        assert htext.contains("\"upstream_transport\":\"curl_allowlisted\"")
+
+        let bad_group = route_request(
+            HttpRequest { method: "GET", path: "/api/satellites", query: "group=invalid" },
+            cfg,
+            mut cache,
+            1767225500u64,
+            1767225600u64,
+        )
+        assert bad_group.status_code == 400u16
+
+        let bad_layer = route_request(
+            HttpRequest { method: "GET", path: "/api/proxy/image", query: "layer=https://evil.com/x.png" },
+            cfg,
+            mut cache,
+            1767225500u64,
+            1767225600u64,
+        )
+        assert bad_layer.status_code == 400u16
+
+        let bad_date = route_request(
+            HttpRequest { method: "GET", path: "/api/proxy/image", query: "layer=true_color&date=2020-01-01" },
+            cfg,
+            mut cache,
+            1767225500u64,
+            1767225600u64,
+        )
+        assert bad_date.status_code == 400u16
+
+        let bad_sat_prof = route_request(
+            HttpRequest { method: "GET", path: "/api/satnogs/satellite", query: "norad_cat_id=abc" },
+            cfg,
+            mut cache,
+            1767225500u64,
+            1767225600u64,
+        )
+        assert bad_sat_prof.status_code == 400u16
+
+        let wildfires = route_request(
+            HttpRequest { method: "GET", path: "/api/wildfires", query: "" },
+            cfg,
+            mut cache,
+            1767225500u64,
+            1767225600u64,
+        )
+        assert wildfires.status_code == 200u16
+        let wtext = std.text.from_utf8_slice(wildfires.body.view_of())?
+        assert wtext.contains("\"status\":\"unconfigured\"")
+
+        let catalog = route_request(
+            HttpRequest { method: "GET", path: "/api/catalog", query: "" },
+            cfg,
+            mut cache,
+            1767225500u64,
+            1767225600u64,
+        )
+        assert catalog.status_code == 200u16
+        let ctext = std.text.from_utf8_slice(catalog.body.view_of())?
+        assert ctext.contains("\"paid_enterprise\"")
+
+        let traversal = route_request(
+            HttpRequest { method: "GET", path: "/../package.blood", query: "" },
+            cfg,
+            mut cache,
+            1767225500u64,
+            1767225600u64,
+        )
+        assert traversal.status_code == 404u16
+
+        let sse = route_request(
+            HttpRequest { method: "GET", path: "/api/stream", query: "" },
+            cfg,
+            mut cache,
+            1767225500u64,
+            1767225600u64,
+        )
+        assert sse.status_code == 200u16
+        assert sse.content_type == "text/event-stream; charset=utf-8"
+        let sse_text = std.text.from_utf8_slice(sse.body.view_of())?
+        assert sse_text.contains("event: ready")
+        assert sse_text.contains("event: feeds_status")
+    }
+}

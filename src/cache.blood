@@ -1,0 +1,241 @@
+namespace orbital_pulse
+
+@derive(std.Eq, std.Show, Copy)
+pub enum CacheState {
+    FreshHit,
+    Miss,
+    StaleFallback,
+    EmptyError,
+}
+
+pub struct CacheEntry {
+    pub key: str,
+    pub body: Vec<u8>,
+    pub content_type: str,
+    pub stored_at_s: u64,
+    pub expires_at_s: u64,
+    pub ttl_seconds: u64,
+    pub last_updated_iso: str,
+    pub meta_date: str,
+    pub item_count: u64,
+    pub last_error: Option<str>,
+    pub seq: u64,
+}
+
+pub struct CacheStore {
+    pub entries: Vec<CacheEntry>,
+    pub max_entries: u64,
+    pub max_bytes: u64,
+    pub total_bytes: u64,
+    pub next_seq: u64,
+    pub cooldown_s: u64,
+}
+
+pub fn new_cache_store(max_entries: u64, max_bytes: u64, cooldown_s: u64) -> CacheStore {
+    CacheStore {
+        entries: Vec.new(),
+        max_entries: max_entries,
+        max_bytes: max_bytes,
+        total_bytes: 0u64,
+        next_seq: 1u64,
+        cooldown_s: cooldown_s,
+    }
+}
+
+pub fn default_cache_store() -> CacheStore {
+    new_cache_store(MAX_CACHE_ENTRIES, MAX_CACHE_BYTES, MANUAL_REFRESH_COOLDOWN_S)
+}
+
+pub fn cache_find_index(store: CacheStore, key: str) -> Option<u64> {
+    let i: u64 = 0u64
+    while i < store.entries.len() {
+        if store.entries[i].key == key {
+            return .Some(i)
+        }
+        i = i + 1u64
+    }
+    .None
+}
+
+pub fn cache_get_fresh(store: CacheStore, key: str, now_s: u64) -> Option<u64> {
+    let idx = cache_find_index(store, key)?
+    if now_s < store.entries[idx].expires_at_s {
+        .Some(idx)
+    } else {
+        .None
+    }
+}
+
+pub fn cache_remaining_ttl(entry: CacheEntry, now_s: u64) -> u64 {
+    if now_s < entry.expires_at_s {
+        entry.expires_at_s - now_s
+    } else {
+        0u64
+    }
+}
+
+pub fn cache_can_manual_refresh(store: CacheStore, key: str, now_s: u64) -> bool {
+    match cache_find_index(store, key) {
+        .None => true,
+        .Some(idx) => {
+            let stored = store.entries[idx].stored_at_s
+            if now_s >= stored {
+                (now_s - stored) >= store.cooldown_s
+            } else {
+                false
+            }
+        }
+    }
+}
+
+fn cache_evict_index(mut store: CacheStore, idx: u64) {
+    if idx >= store.entries.len() {
+        return
+    }
+    let removed_len = store.entries[idx].body.len()
+    if store.total_bytes >= removed_len {
+        store.total_bytes = store.total_bytes - removed_len
+    } else {
+        store.total_bytes = 0u64
+    }
+    let rebuilt: Vec<CacheEntry> = Vec.new()
+    let i: u64 = 0u64
+    let old_entries = std.mem.replace(mut store.entries, Vec.new())
+    for entry in move old_entries {
+        if i != idx {
+            rebuilt.push(move entry)
+        }
+        i = i + 1u64
+    }
+    store.entries = move rebuilt
+}
+
+fn cache_evict_oldest(mut store: CacheStore) {
+    if store.entries.is_empty() {
+        return
+    }
+    let oldest_idx: u64 = 0u64
+    let oldest_seq: u64 = store.entries[0u64].seq
+    let i: u64 = 1u64
+    while i < store.entries.len() {
+        if store.entries[i].seq < oldest_seq {
+            oldest_seq = store.entries[i].seq
+            oldest_idx = i
+        }
+        i = i + 1u64
+    }
+    cache_evict_index(mut store, oldest_idx)
+}
+
+pub fn cache_put(
+    mut store: CacheStore,
+    key: str,
+    move body: Vec<u8>,
+    content_type: str,
+    now_s: u64,
+    ttl_s: u64,
+    last_updated_iso: str,
+    meta_date: str,
+    item_count: u64,
+) {
+    let body_len = body.len()
+    // Reject single entries larger than total cache budget
+    if body_len > store.max_bytes {
+        return
+    }
+    if cache_find_index(store, key) is .Some(existing) {
+        cache_evict_index(mut store, existing)
+    }
+    while store.entries.len() >= store.max_entries && !store.entries.is_empty() {
+        cache_evict_oldest(mut store)
+    }
+    while store.total_bytes + body_len > store.max_bytes && !store.entries.is_empty() {
+        cache_evict_oldest(mut store)
+    }
+    let seq = store.next_seq
+    store.next_seq = store.next_seq + 1u64
+    let entry = CacheEntry {
+        key: key.clone(),
+        body: move body,
+        content_type: content_type.clone(),
+        stored_at_s: now_s,
+        expires_at_s: now_s + ttl_s,
+        ttl_seconds: ttl_s,
+        last_updated_iso: last_updated_iso.clone(),
+        meta_date: meta_date.clone(),
+        item_count: item_count,
+        last_error: .None,
+        seq: seq,
+    }
+    store.total_bytes = store.total_bytes + body_len
+    store.entries.push(move entry)
+}
+
+pub fn cache_mark_error(mut store: CacheStore, key: str, error_msg: str) {
+    if cache_find_index(store, key) is .Some(idx) {
+        store.entries[idx].last_error = .Some(error_msg.clone())
+    }
+}
+
+/// Inserts a cache entry while capping entries matching `prefix` so high-cardinality
+/// lookups (e.g., per-satellite metadata) never evict core imagery/orbit caches.
+pub fn cache_put_capped_prefix(
+    mut store: CacheStore,
+    prefix: str,
+    max_for_prefix: u64,
+    key: str,
+    move body: Vec<u8>,
+    content_type: str,
+    now_s: u64,
+    ttl_s: u64,
+    last_updated_iso: str,
+    meta_date: str,
+    item_count: u64,
+) {
+    if cache_find_index(store, key).is_none() {
+        while true {
+            let count: u64 = 0u64
+            let oldest_idx: Option<u64> = .None
+            let oldest_seq: u64 = std.u64.MAX
+            let i: u64 = 0u64
+            while i < store.entries.len() {
+                if store.entries[i].key.starts_with(prefix) {
+                    count = count + 1u64
+                    if store.entries[i].seq < oldest_seq {
+                        oldest_seq = store.entries[i].seq
+                        oldest_idx = .Some(i)
+                    }
+                }
+                i = i + 1u64
+            }
+            if count >= max_for_prefix {
+                if oldest_idx is .Some(ev) {
+                    cache_evict_index(mut store, ev)
+                } else {
+                    break
+                }
+            } else {
+                break
+            }
+        }
+    }
+    cache_put(mut store, key, move body, content_type, now_s, ttl_s, last_updated_iso, meta_date, item_count)
+}
+
+pub fn cache_get_text(store: CacheStore, idx: u64) -> Option<str> {
+    if idx >= store.entries.len() {
+        return .None
+    }
+    match (try { std.text.from_utf8_slice(store.entries[idx].body.view_of())? }) {
+        .Ok(s) => .Some(s),
+        .Err(_) => .None,
+    }
+}
+
+/// Evaluates cache state for an upstream fetch failure (stale fallback vs empty error).
+pub fn classify_upstream_failure(store: CacheStore, key: str) -> CacheState {
+    match cache_find_index(store, key) {
+        .Some(_) => .StaleFallback,
+        .None => .EmptyError,
+    }
+}

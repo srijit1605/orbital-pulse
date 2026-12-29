@@ -1,0 +1,187 @@
+namespace orbital_pulse
+
+pub fn build_commercial_providers() -> Vec<CommercialProvider> {
+    let out: Vec<CommercialProvider> = Vec.new()
+    out.push(CommercialProvider {
+        id: "planet",
+        name: "Planet Labs",
+        access_tier: "paid_enterprise",
+        category: "optical_imagery",
+        resolution_summary: "3m daily PlanetScope / 50cm SkySat",
+        live_in_app: false,
+        docs_url: "https://developers.planet.com/",
+    })
+    out.push(CommercialProvider {
+        id: "maxar",
+        name: "Maxar Intelligence",
+        access_tier: "paid_enterprise",
+        category: "optical_imagery",
+        resolution_summary: "30cm WorldView Legion tasking & archive",
+        live_in_app: false,
+        docs_url: "https://developers.maxar.com/",
+    })
+    out.push(CommercialProvider {
+        id: "capella",
+        name: "Capella Space",
+        access_tier: "paid_enterprise",
+        category: "sar_radar",
+        resolution_summary: "All-weather X-band SAR (<0.5m spotlight)",
+        live_in_app: false,
+        docs_url: "https://docs.capellaspace.com/",
+    })
+    out.push(CommercialProvider {
+        id: "umbra",
+        name: "Umbra Space",
+        access_tier: "paid_enterprise",
+        category: "sar_radar",
+        resolution_summary: "Sub-25cm commercial X-band SAR & Open Data STAC",
+        live_in_app: false,
+        docs_url: "https://docs.canopy.umbra.space/",
+    })
+    out.push(CommercialProvider {
+        id: "ghgsat",
+        name: "GHGSat",
+        access_tier: "paid_enterprise",
+        category: "emissions_monitoring",
+        resolution_summary: "High-resolution methane & CO2 plume monitoring",
+        live_in_app: false,
+        docs_url: "https://www.ghgsat.com/",
+    })
+    out.push(CommercialProvider {
+        id: "s_ais",
+        name: "S-AIS Maritime",
+        access_tier: "paid_enterprise",
+        category: "maritime_ais",
+        resolution_summary: "Satellite AIS global vessel tracking feeds",
+        live_in_app: false,
+        docs_url: "https://www.spire.com/maritime/",
+    })
+    out
+}
+
+pub fn build_env_key_adapters(cfg: Config) -> Vec<EnvKeyAdapter> {
+    let out: Vec<EnvKeyAdapter> = Vec.new()
+    let firms_env: Vec<str> = Vec.new()
+    firms_env.push("FIRMS_MAP_KEY")
+    out.push(EnvKeyAdapter {
+        id: "nasa_firms",
+        name: "NASA FIRMS",
+        access_tier: "free_api_key",
+        required_env: move firms_env,
+        configured: firms_configured(cfg),
+        docs_url: "https://firms.modaps.eosdis.nasa.gov/api/",
+    })
+
+    let cop_env: Vec<str> = Vec.new()
+    cop_env.push("COPERNICUS_CLIENT_ID")
+    cop_env.push("COPERNICUS_CLIENT_SECRET")
+    out.push(EnvKeyAdapter {
+        id: "copernicus_cdse",
+        name: "Copernicus Data Space Ecosystem",
+        access_tier: "free_account_oauth",
+        required_env: move cop_env,
+        configured: copernicus_configured(cfg),
+        docs_url: "https://dataspace.copernicus.eu/",
+    })
+
+    let mos_env: Vec<str> = Vec.new()
+    mos_env.push("MOSDAC_USER")
+    mos_env.push("MOSDAC_PASS")
+    out.push(EnvKeyAdapter {
+        id: "isro_mosdac",
+        name: "ISRO MOSDAC",
+        access_tier: "free_account",
+        required_env: move mos_env,
+        configured: mosdac_configured(cfg),
+        docs_url: "https://www.mosdac.gov.in/",
+    })
+    out
+}
+
+pub fn build_catalog_response(cfg: Config) -> CatalogResponse {
+    CatalogResponse {
+        commercial_providers: build_commercial_providers(),
+        env_key_adapters: build_env_key_adapters(cfg),
+    }
+}
+
+pub fn build_earth_config_response(
+    refresh_interval_s: u64,
+    last_refresh_utc: str,
+    next_refresh_utc: str,
+    imagery_date_utc: str,
+) -> EarthConfigResponse {
+    let layers: Vec<EarthLayerInfo> = Vec.new()
+    layers.push(EarthLayerInfo {
+        id: "true_color",
+        label: "True Color",
+        kind: "base",
+        proxy_url: "/api/proxy/image?layer=true_color",
+        attribution: "NASA EOSDIS GIBS (VIIRS NOAA-20)",
+        update_cadence: "daily rolling",
+        transparent: false,
+    })
+    layers.push(EarthLayerInfo {
+        id: "infrared",
+        label: "Infrared (Thermal)",
+        kind: "base",
+        proxy_url: "/api/proxy/image?layer=infrared",
+        attribution: "NASA EOSDIS GIBS (VIIRS NOAA-20 Band I5)",
+        update_cadence: "daily rolling",
+        transparent: false,
+    })
+    layers.push(EarthLayerInfo {
+        id: "night_lights",
+        label: "Night Lights",
+        kind: "base",
+        proxy_url: "/api/proxy/image?layer=night_lights",
+        attribution: "NASA EOSDIS GIBS (VIIRS Black Marble)",
+        update_cadence: "composite",
+        transparent: false,
+    })
+    layers.push(EarthLayerInfo {
+        id: "fire_thermal",
+        label: "Fire Thermal Overlay",
+        kind: "overlay",
+        proxy_url: "/api/proxy/image?layer=fire_thermal",
+        attribution: "NASA EOSDIS GIBS (VIIRS NOAA-20 Thermal Anomalies)",
+        update_cadence: "daily rolling",
+        transparent: true,
+    })
+
+    let goes: Vec<GoesPreviewInfo> = Vec.new()
+    goes.push(GoesPreviewInfo {
+        id: "goes19_geocolor",
+        label: "GOES-19 East GeoColor",
+        proxy_url: "/api/proxy/image?layer=goes19_geocolor",
+        hd_proxy_url: "/api/proxy/image?layer=goes19_geocolor_hd",
+        attribution: "NOAA/NESDIS STAR",
+        update_cadence: "~10 min",
+    })
+    goes.push(GoesPreviewInfo {
+        id: "goes18_geocolor",
+        label: "GOES-18 West GeoColor",
+        proxy_url: "/api/proxy/image?layer=goes18_geocolor",
+        hd_proxy_url: "/api/proxy/image?layer=goes18_geocolor_hd",
+        attribution: "NOAA/NESDIS STAR",
+        update_cadence: "~10 min",
+    })
+    goes.push(GoesPreviewInfo {
+        id: "goes19_ir",
+        label: "GOES-19 East IR Band 13",
+        proxy_url: "/api/proxy/image?layer=goes19_ir",
+        hd_proxy_url: "/api/proxy/image?layer=goes19_ir_hd",
+        attribution: "NOAA/NESDIS STAR",
+        update_cadence: "~10 min",
+    })
+
+    EarthConfigResponse {
+        refresh_interval_seconds: refresh_interval_s,
+        last_refresh_utc: last_refresh_utc.clone(),
+        next_refresh_utc: next_refresh_utc.clone(),
+        imagery_date_utc: imagery_date_utc.clone(),
+        vintage_note: "NASA GIBS global composites update rolling daily; GOES-19/18 Full Disk images update ~every 10 min. Backend refreshes cache every 30 min.",
+        layers: move layers,
+        goes_previews: move goes,
+    }
+}

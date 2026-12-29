@@ -1,0 +1,48 @@
+namespace orbital_pulse
+
+pub const MAX_STATIC_BYTES: u64 = 4194304u64
+
+pub struct StaticAssetResult {
+    pub found: bool,
+    pub content_type: str,
+    pub body: Vec<u8>,
+}
+
+pub fn load_static_asset(web_root: str, raw_request_path: str) -> StaticAssetResult needs { std.sys.Fs } {
+    let rel = match sanitize_static_path(raw_request_path) {
+        .Some(r) => r,
+        .None => return StaticAssetResult {
+            found: false,
+            content_type: "application/json; charset=utf-8",
+            body: Vec.new(),
+        },
+    }
+    let mime = match mime_type_for_path(rel) {
+        .Some(m) => m,
+        .None => return StaticAssetResult {
+            found: false,
+            content_type: "application/json; charset=utf-8",
+            body: Vec.new(),
+        },
+    }
+    let full_path = match confine_web_path(web_root, raw_request_path) {
+        .Some(p) => p,
+        .None => return StaticAssetResult {
+            found: false,
+            content_type: "application/json; charset=utf-8",
+            body: Vec.new(),
+        },
+    }
+    match (try { std.sys.Fs.read_regular_bounded_nofollow(full_path, MAX_STATIC_BYTES)? }) {
+        .Ok(bytes) => StaticAssetResult {
+            found: true,
+            content_type: mime,
+            body: bytes.into_vec(),
+        },
+        .Err(_) => StaticAssetResult {
+            found: false,
+            content_type: "application/json; charset=utf-8",
+            body: Vec.new(),
+        },
+    }
+}

@@ -1,0 +1,13 @@
+# Secrets / local config
+.env
+.env.*
+!.env.example
+
+# Build outputs
+bin/
+*.o
+*.out
+
+# OS / editor artifacts
+.DS_Store
+*.swp
