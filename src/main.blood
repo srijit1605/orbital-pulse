@@ -64,6 +64,7 @@ fn handle_client(
     move fd: std.os.Fd,
     cfg: Config,
     mut cache: CacheStore,
+    mut stats: ServerStats,
     started_at_s: u64,
 ) needs { std.sys.Net, std.sys.Fs, std.sys.Process, std.sys.Clock, std.sys.Stdio } {
     defer std.sys.Net.close_quiet(move fd)
@@ -97,9 +98,17 @@ fn handle_client(
     }
 
     let now_s = now_epoch_seconds()
-    let resp = route_request(req, cfg, mut cache, started_at_s, now_s)
+    stats.requests_total = stats.requests_total + 1u64
+    let raw_resp = route_request(req, cfg, mut cache, started_at_s, now_s, stats)
+    let if_none_match = extract_http_header(req_text, "If-None-Match")
+    let resp = apply_conditional_etag(move raw_resp, if_none_match)
+    if resp.status_code == 304u16 {
+        stats.responses_304 = stats.responses_304 + 1u64
+    } else if resp.status_code >= 400u16 {
+        stats.errors_total = stats.errors_total + 1u64
+    }
     // Preserve accurate Content-Length header on HEAD responses while omitting body bytes.
-    let wire = serialize_http_response_mode(resp, req.method != "HEAD")
+    let wire = serialize_http_response_mode(resp, req.method != "HEAD" && resp.status_code != 304u16)
     send_and_shutdown(fd, wire.view_of())
 }
 
@@ -130,11 +139,12 @@ pub fn main() fails { std.sys.IoError } {
 
         let started_at_s = now_epoch_seconds()
         let cache = default_cache_store()
+        let stats = default_server_stats()
         std.sys.Stdio.eprintln("ORBITAL PULSE server listening on http://${cfg.host}:${cfg.port} (transport: ${UPSTREAM_TRANSPORT_NAME}, earth refresh: ${cfg.earth_refresh_seconds}s)")
 
         while true {
             match (try { std.sys.Net.accept_nonblocking(listener)? }) {
-                .Ok(client_fd) => handle_client(move client_fd, cfg, mut cache, started_at_s),
+                .Ok(client_fd) => handle_client(move client_fd, cfg, mut cache, mut stats, started_at_s),
                 .Err(_) => std.sys.Stdio.eprintln("WARN: accept() failed; continuing."),
             }
         }

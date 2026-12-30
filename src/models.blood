@@ -25,6 +25,9 @@ pub struct HealthResponse {
     pub earth_refresh_seconds: u64,
     pub cache_entries: u64,
     pub cache_bytes: u64,
+    pub requests_total: u64,
+    pub responses_304: u64,
+    pub errors_total: u64,
     pub security_note: str,
 }
 

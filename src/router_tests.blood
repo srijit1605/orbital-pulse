@@ -35,6 +35,8 @@ test "http response serialization includes required security headers" {
     assert wire.contains("X-Frame-Options: DENY\r\n")
     assert wire.contains("Content-Security-Policy:")
     assert !wire.contains("'unsafe-inline'")
+    assert !wire.contains("cdn.jsdelivr.net")
+    assert wire.contains("script-src 'self'")
     assert wire.contains("style-src 'self'")
     assert wire.contains("Cache-Control: no-store\r\n")
 
@@ -49,6 +51,7 @@ test "router enforces 405 on POST and returns expected responses on pure routes"
     provide { std.sys.Host } {
         let cfg = default_config()
         let cache = default_cache_store()
+        let stats = default_server_stats()
 
         let post_resp = route_request(
             HttpRequest { method: "POST", path: "/api/health", query: "" },
@@ -56,6 +59,7 @@ test "router enforces 405 on POST and returns expected responses on pure routes"
             mut cache,
             1767225500u64,
             1767225600u64,
+            stats,
         )
         assert post_resp.status_code == 405u16
 
@@ -65,6 +69,7 @@ test "router enforces 405 on POST and returns expected responses on pure routes"
             mut cache,
             1767225500u64,
             1767225600u64,
+            stats,
         )
         assert health.status_code == 200u16
         let htext = std.text.from_utf8_slice(health.body.view_of())?
@@ -77,6 +82,7 @@ test "router enforces 405 on POST and returns expected responses on pure routes"
             mut cache,
             1767225500u64,
             1767225600u64,
+            stats,
         )
         assert bad_group.status_code == 400u16
 
@@ -86,6 +92,7 @@ test "router enforces 405 on POST and returns expected responses on pure routes"
             mut cache,
             1767225500u64,
             1767225600u64,
+            stats,
         )
         assert bad_layer.status_code == 400u16
 
@@ -95,6 +102,7 @@ test "router enforces 405 on POST and returns expected responses on pure routes"
             mut cache,
             1767225500u64,
             1767225600u64,
+            stats,
         )
         assert bad_date.status_code == 400u16
 
@@ -104,6 +112,7 @@ test "router enforces 405 on POST and returns expected responses on pure routes"
             mut cache,
             1767225500u64,
             1767225600u64,
+            stats,
         )
         assert bad_sat_prof.status_code == 400u16
 
@@ -113,6 +122,7 @@ test "router enforces 405 on POST and returns expected responses on pure routes"
             mut cache,
             1767225500u64,
             1767225600u64,
+            stats,
         )
         assert wildfires.status_code == 200u16
         let wtext = std.text.from_utf8_slice(wildfires.body.view_of())?
@@ -124,6 +134,7 @@ test "router enforces 405 on POST and returns expected responses on pure routes"
             mut cache,
             1767225500u64,
             1767225600u64,
+            stats,
         )
         assert catalog.status_code == 200u16
         let ctext = std.text.from_utf8_slice(catalog.body.view_of())?
@@ -135,6 +146,7 @@ test "router enforces 405 on POST and returns expected responses on pure routes"
             mut cache,
             1767225500u64,
             1767225600u64,
+            stats,
         )
         assert traversal.status_code == 404u16
 
@@ -144,6 +156,7 @@ test "router enforces 405 on POST and returns expected responses on pure routes"
             mut cache,
             1767225500u64,
             1767225600u64,
+            stats,
         )
         assert sse.status_code == 200u16
         assert sse.content_type == "text/event-stream; charset=utf-8"
@@ -151,4 +164,29 @@ test "router enforces 405 on POST and returns expected responses on pure routes"
         assert sse_text.contains("event: ready")
         assert sse_text.contains("event: feeds_status")
     }
+}
+
+test "etag computation and conditional 304 matching work cleanly" {
+    let sample = json_response(200u16, "{\"hello\":\"world\"}")
+    let with_tag = apply_conditional_etag(move sample, .None)
+    assert with_tag.status_code == 200u16
+    assert with_tag.extra_headers.len() == 1u64
+    let (hdr_name, tag_val) = with_tag.extra_headers[0u64]
+    assert hdr_name == "ETag"
+    assert tag_val.starts_with("\"op-")
+
+    let sample2 = json_response(200u16, "{\"hello\":\"world\"}")
+    let not_mod = apply_conditional_etag(move sample2, .Some("W/${tag_val}"))
+    assert not_mod.status_code == 304u16
+    assert not_mod.body.is_empty()
+
+    let raw_req = "GET /vendor/three.module.min.js HTTP/1.1\r\nHost: 127.0.0.1\r\nif-none-match: ${tag_val}\r\n\r\n"
+    let extracted = extract_http_header(raw_req, "If-None-Match")
+    assert extracted.is_some()
+    if extracted is .Some(v) {
+        assert etag_matches(v, tag_val)
+    }
+    assert !etag_matches("\"op-other\"", tag_val)
+    assert etag_matches("*", tag_val)
+    assert etag_matches("\"op-a\", ${tag_val}, \"op-b\"", tag_val)
 }

@@ -240,8 +240,8 @@ export async function createGlobe(container, callbacks) {
   let THREE = null;
   let OrbitControls = null;
   try {
-    THREE = await import('https://cdn.jsdelivr.net/npm/three@0.172.0/+esm');
-    const controlsMod = await import('https://cdn.jsdelivr.net/npm/three@0.172.0/examples/jsm/controls/OrbitControls.js/+esm');
+    THREE = await import('/vendor/three.module.min.js');
+    const controlsMod = await import('/vendor/OrbitControls.js');
     OrbitControls = controlsMod.OrbitControls;
   } catch {
     return new Canvas2DFallbackGlobe(container, onPickSatellite, onNotice);

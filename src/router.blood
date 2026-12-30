@@ -1,8 +1,115 @@
 namespace orbital_pulse
 
-// jsDelivr origin is required in script-src because `+esm` bundles emit transitive sub-imports under that host.
-// Tightening to strict `script-src 'self'` requires vendoring Three.js + satellite.js under web/vendor/.
-pub const CSP_HEADER_VALUE: str = "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'"
+// Strict self-only CSP: Three.js + satellite.js are vendored under web/vendor/.
+pub const CSP_HEADER_VALUE: str = "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; connect-src 'self'; frame-ancestors 'none'; base-uri 'self'"
+
+/// Computes an overflow-safe deterministic strong ETag token for static and cached responses.
+pub fn compute_etag(bytes: [u8]) -> str {
+    let mod_p: u64 = 4294967291u64
+    let h1: u64 = 5381u64
+    let h2: u64 = 2166136261u64 % mod_p
+    let i: u64 = 0u64
+    while i < bytes.len() {
+        let b = bytes[i].to_u64()
+        h1 = (h1 * 131u64 + b) % mod_p
+        h2 = (h2 * 65599u64 + b + i % 251u64) % mod_p
+        i = i + 1u64
+    }
+    "\"op-${bytes.len()}-${h1}-${h2}\""
+}
+
+/// Case-insensitive HTTP header lookup over raw request headers (returns trimmed value).
+pub fn extract_http_header(raw_request: str, header_name: str) -> Option<str> {
+    let target = header_name.lower()
+    let lines = raw_request.split("\n")
+    let idx: u64 = 0u64
+    for line in lines {
+        if idx == 0u64 {
+            idx = 1u64
+            continue
+        }
+        let clean = line.trim()
+        if clean.is_empty() {
+            break
+        }
+        match (try { clean.find(":")? }) {
+            .Ok(colon) => {
+                let k = clean[0u64..colon].trim().lower()
+                if k == target {
+                    let val = clean[colon + 1u64..clean.len()].trim()
+                    if !val.is_empty() {
+                        return .Some(val.clone())
+                    }
+                }
+            }
+            .Err(_) => {}
+        }
+    }
+    .None
+}
+
+/// True when a client `If-None-Match` header matches the given ETag (supports `*`, `W/`, comma lists).
+pub fn etag_matches(if_none_match: str, etag: str) -> bool {
+    let trimmed = if_none_match.trim()
+    if trimmed.is_empty() {
+        return false
+    }
+    if trimmed == "*" {
+        return true
+    }
+    let clean_target = if etag.starts_with("W/") {
+        etag[2u64..etag.len()].trim()
+    } else {
+        etag.trim()
+    }
+    let parts = trimmed.split(",")
+    for p in parts {
+        let token = p.trim()
+        let unweak = if token.starts_with("W/") {
+            token[2u64..token.len()].trim()
+        } else {
+            token
+        }
+        if unweak == clean_target {
+            return true
+        }
+    }
+    false
+}
+
+/// Converts a 200 response with a matching client `If-None-Match` into a `304 Not Modified`.
+pub fn apply_conditional_etag(move resp: HttpResponse, if_none_match: Option<str>) -> HttpResponse {
+    if resp.status_code != 200u16 {
+        return move resp
+    }
+    if resp.content_type.starts_with("text/event-stream") {
+        return move resp
+    }
+    let tag = compute_etag(resp.body.view_of())
+    let headers: Vec<(str, str)> = Vec.new()
+    for (k, v) in resp.extra_headers {
+        headers.push((k.clone(), v.clone()))
+    }
+    headers.push(("ETag", tag.clone()))
+    if if_none_match is .Some(inm) {
+        if etag_matches(inm, tag) {
+            return HttpResponse {
+                status_code: 304u16,
+                content_type: resp.content_type.clone(),
+                cache_control: resp.cache_control.clone(),
+                body: Vec.new(),
+                extra_headers: move headers,
+            }
+        }
+    }
+    HttpResponse {
+        status_code: resp.status_code,
+        content_type: resp.content_type.clone(),
+        cache_control: resp.cache_control.clone(),
+        body: move resp.body,
+        extra_headers: move headers,
+    }
+}
 
 pub struct HttpRequest {
     pub method: str,
@@ -23,6 +130,8 @@ pub fn http_reason_phrase(code: u16) -> str {
         "OK"
     } else if code == 204u16 {
         "No Content"
+    } else if code == 304u16 {
+        "Not Modified"
     } else if code == 400u16 {
         "Bad Request"
     } else if code == 404u16 {
@@ -138,11 +247,27 @@ pub fn serialize_http_response_mode(resp: HttpResponse, include_body: bool) -> V
     b.into_vec()
 }
 
+@derive(Copy)
+pub struct ServerStats {
+    pub requests_total: u64,
+    pub responses_304: u64,
+    pub errors_total: u64,
+}
+
+pub fn default_server_stats() -> ServerStats {
+    ServerStats {
+        requests_total: 0u64,
+        responses_304: 0u64,
+        errors_total: 0u64,
+    }
+}
+
 pub fn build_health_json(
     cfg: Config,
     cache: CacheStore,
     started_at_s: u64,
     now_s: u64,
+    stats: ServerStats,
 ) -> str {
     let uptime = if now_s >= started_at_s { now_s - started_at_s } else { 0u64 }
     let resp = HealthResponse {
@@ -158,6 +283,9 @@ pub fn build_health_json(
         earth_refresh_seconds: cfg.earth_refresh_seconds,
         cache_entries: cache.entries.len(),
         cache_bytes: cache.total_bytes,
+        requests_total: stats.requests_total,
+        responses_304: stats.responses_304,
+        errors_total: stats.errors_total,
         security_note: "Pre-alpha Blood runtime; bind to 127.0.0.1 for local/dev use or place behind a hardened reverse proxy.",
     }
     std.json.encode(resp)
@@ -174,13 +302,14 @@ pub fn route_request(
     mut cache: CacheStore,
     started_at_s: u64,
     now_s: u64,
+    stats: ServerStats,
 ) -> HttpResponse needs { std.sys.Fs, std.sys.Process, std.sys.Clock } {
     if req.method != "GET" && req.method != "HEAD" {
         return error_response(405u16, "METHOD_NOT_ALLOWED", "Only GET and HEAD methods are supported.")
     }
 
     if req.path == "/api/health" {
-        return json_response(200u16, build_health_json(cfg, cache, started_at_s, now_s))
+        return json_response(200u16, build_health_json(cfg, cache, started_at_s, now_s, stats))
     }
 
     if req.path == "/api/feeds/status" {
@@ -382,6 +511,8 @@ pub fn route_request(
     if asset.found {
         let cc = if req.path == "/" || req.path.ends_with(".html") {
             "no-cache"
+        } else if req.path.starts_with("/vendor/") {
+            "public, max-age=604800, immutable"
         } else {
             "public, max-age=300"
         }

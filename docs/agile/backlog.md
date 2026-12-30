@@ -17,13 +17,13 @@ Deliver **Orbital Pulse**, a unified dark mission-control web application backed
 
 | ID | Title | Epic / Area | Priority | Size | Dependencies | Status | Sprint |
 | :--- | :--- | :--- | :--- | :--- | :--- | :--- | :--- |
-| US-001 | Blood HTTP server, static assets & allowlisted feed proxy/cache | Platform & Security | P0 | M | None | Ready | Sprint 01 |
-| US-002 | CelesTrak GP/TLE orbital feed & 3D Earth satellite markers | Orbits & 3D Globe | P0 | M | US-001 | Ready | Sprint 01 |
-| US-003 | 30-minute NASA GIBS & NOAA GOES-19/18 imagery refresh | Earth Imagery | P0 | M | US-001, US-002 | Ready | Sprint 01 |
-| US-004 | NOAA SWPC space weather mission-control panel | Space Weather | P1 | S | US-001 | Ready | Sprint 01 |
-| US-005 | SatNOGS DB transmitters, env-key adapters & commercial catalog | Feeds & Extensibility | P1 | M | US-001, US-002 | Ready | Sprint 01 |
-| US-006 | SSE live event stream & feed health diagnostics | Observability & UX | P1 | S | US-001 | Ready | Sprint 01 |
-| US-007 | Automated test suite & GitHub Actions CI quality gates | Quality & CI/CD | P0 | S | US-001 | Ready | Sprint 01 |
+| US-001 | Blood HTTP server, static assets & allowlisted feed proxy/cache | Platform & Security | P0 | M | None | Done | Sprint 01 |
+| US-002 | CelesTrak GP/TLE orbital feed & 3D Earth satellite markers | Orbits & 3D Globe | P0 | M | US-001 | Done | Sprint 01 |
+| US-003 | 30-minute NASA GIBS & NOAA GOES-19/18 imagery refresh | Earth Imagery | P0 | M | US-001, US-002 | Done | Sprint 01 |
+| US-004 | NOAA SWPC space weather mission-control panel | Space Weather | P1 | S | US-001 | Done | Sprint 01 |
+| US-005 | SatNOGS DB transmitters, env-key adapters & commercial catalog | Feeds & Extensibility | P1 | M | US-001, US-002 | Done | Sprint 01 |
+| US-006 | SSE live event stream & feed health diagnostics | Observability & UX | P1 | S | US-001 | Done | Sprint 01 |
+| US-007 | Automated test suite & GitHub Actions CI quality gates | Quality & CI/CD | P0 | S | US-001 | Done | Sprint 01 |
 | US-008 | Ground station pass predictions & saved watchlist | Mission Planning | P2 | M | US-002, US-005 | Backlog | Future |
 
 ---

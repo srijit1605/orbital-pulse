@@ -1,10 +1,8 @@
 # Orbital Pulse CI Pipeline
 # Hardening notes:
 # - Minimal top-level permissions (`contents: read`); no `pull_request_target`.
-# - Third-party actions are currently pinned to verified `@v4`/`@v2` major tags.
-#   For production hardening, pin every `uses:` reference to its full 40-char commit SHA
-#   (e.g., `actions/checkout@<40-char-sha> # v4`) and automate bumps via Dependabot/Renovate.
-#   (Do not hand-enter unverified SHAs; resolve them from upstream release tags.)
+# - Third-party actions are pinned to verified full 40-char commit SHAs.
+#   Automate bumps via Dependabot/Renovate.
 # - Blood 0.0.26 is pre-alpha (unaudited TLS/crypto; intended for localhost/dev use).
 #   The upstream installer URL may change before Blood 1.0.
 # - No auto-deploy job in v1. For release rollback, re-download a prior SHA's
@@ -38,7 +36,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
 
@@ -68,7 +66,7 @@ jobs:
           clang --version
 
       - name: Cache Blood toolchain and compiler cache
-        uses: actions/cache@v4
+        uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
         with:
           path: |
             ~/.blood/toolchains/v${{ env.BLOOD_VERSION }}
@@ -152,9 +150,17 @@ jobs:
           blood build orbital_pulse.main -o ./bin/orbital-pulse 2>&1 | tee ci-logs/build.log
           ls -lh ./bin/orbital-pulse
 
+      - name: Setup Node.js for HTTP smoke test
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: "22"
+
+      - name: Run compiled binary HTTP smoke test
+        run: node scripts/smoke-test.mjs
+
       - name: Upload built binary artifact
         if: success()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: orbital-pulse-${{ runner.os }}-${{ runner.arch }}-${{ github.sha }}
           path: bin/orbital-pulse
@@ -163,7 +169,7 @@ jobs:
 
       - name: Upload Blood CI diagnostic logs on failure
         if: failure()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: blood-ci-logs-${{ github.run_id }}
           path: ci-logs/
@@ -176,12 +182,12 @@ jobs:
     timeout-minutes: 10
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: "22"
 
@@ -325,9 +331,12 @@ jobs:
               }
             }
 
-            // Reject javascript: pseudo-protocol URLs and arbitrary proxy url= params.
+            // Reject javascript: pseudo-protocol URLs, CDN runtime imports, and arbitrary proxy url= params.
             for (const m of code.matchAll(/(['"`])\s*javascript\s*:/gi)) {
               errors.push(`${file}:${lineOf(code, m.index)}: disallowed javascript: URL scheme`);
+            }
+            for (const m of code.matchAll(/cdn\.jsdelivr\.net/gi)) {
+              errors.push(`${file}:${lineOf(code, m.index)}: disallowed external CDN import (vendor locally under web/vendor/)`);
             }
             for (const m of code.matchAll(/\/api\/proxy\/(?:image|tile)\?[^'"`\s]*\burl=/gi)) {
               errors.push(`${file}:${lineOf(code, m.index)}: disallowed arbitrary url= parameter on proxy endpoint`);
@@ -375,7 +384,7 @@ jobs:
       contents: read
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           fetch-depth: 0
           persist-credentials: false
@@ -396,7 +405,7 @@ jobs:
 
       - name: Run Gitleaks secret scan
         if: steps.gitleaks_cfg.outputs.enabled == 'true'
-        uses: gitleaks/gitleaks-action@v2
+        uses: gitleaks/gitleaks-action@ff98106e4c7b2bc287b24eaf42907196329070c7 # v2
         env:
           GITHUB_TOKEN: ${{ github.token }}
           GITLEAKS_LICENSE: ${{ secrets.GITLEAKS_LICENSE }}
@@ -482,3 +491,22 @@ jobs:
 
           print(f"Mandatory secret & workflow hygiene scan passed ({len(tracked)} tracked files checked).")
           EOF
+
+  docker-smoke:
+    name: Docker Container Build (Dockerfile.vercel)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+
+      - name: Build Dockerfile.vercel image
+        run: docker build -f Dockerfile.vercel -t orbital-pulse:ci .
+
+      - name: Verify non-root container user and binary presence
+        run: |
+          set -euo pipefail
+          test "$(docker run --rm --entrypoint id orbital-pulse:ci -u)" != "0"
+          docker run --rm --entrypoint ls orbital-pulse:ci -lh /app/bin/orbital-pulse /app/web/vendor/three.module.min.js /app/web/vendor/satellite.es.js

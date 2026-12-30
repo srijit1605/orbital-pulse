@@ -1,5 +1,5 @@
-// Client-side orbital propagation via pinned satellite.js@5.0.0 ESM
-// with deterministic circular-Kepler fallback if the CDN module is offline.
+// Client-side orbital propagation via vendored satellite.js@5.0.0 ESM
+// with deterministic circular-Kepler fallback if module loading fails.
 
 const EARTH_RADIUS_KM = 6371.0;
 const DEG2RAD = Math.PI / 180.0;
@@ -10,7 +10,7 @@ let satLib = null;
 
 export async function initOrbitLibrary() {
   try {
-    satLib = await import('https://cdn.jsdelivr.net/npm/satellite.js@5.0.0/+esm');
+    satLib = await import('/vendor/satellite.es.js');
     return 'sgp4';
   } catch {
     satLib = null;
