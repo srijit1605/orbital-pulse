@@ -109,8 +109,14 @@ async function selectSatellite(rec, point = null, openDrawer = false) {
   showSatellitePopover(rec, geo, point);
   renderSatelliteDirectory(combinedSatellites(), state.satSearchQuery, rec.id, (r) => selectSatellite(r, null));
   if (openDrawer) {
+    if (isMobileLayout()) {
+      setRailState('left-rail', 'toggle-left-btn', false);
+      hideSatellitePopover();
+    }
     activateTab('sat');
-    document.getElementById('right-drawer').classList.remove('collapsed');
+    setRailState('right-drawer', 'toggle-right-btn', true);
+  } else if (isMobileLayout()) {
+    closeMobileDrawers();
   }
 
   const txList = document.getElementById('tx-list');
@@ -197,18 +203,59 @@ function closeModal() {
   document.getElementById('modal-img').src = '';
 }
 
+function isMobileLayout() {
+  return window.matchMedia('(max-width: 960px)').matches;
+}
+
+function syncMobileBackdrop() {
+  const backdrop = document.getElementById('mobile-backdrop');
+  if (!backdrop) return;
+  const leftOpen = !document.getElementById('left-rail').classList.contains('collapsed');
+  const rightOpen = !document.getElementById('right-drawer').classList.contains('collapsed');
+  backdrop.classList.toggle('hidden', !(isMobileLayout() && (leftOpen || rightOpen)));
+}
+
+function setRailState(railId, btnId, open) {
+  const rail = document.getElementById(railId);
+  const btn = document.getElementById(btnId);
+  if (!rail) return;
+  rail.classList.toggle('collapsed', !open);
+  if (btn) btn.setAttribute('aria-expanded', String(open));
+  syncMobileBackdrop();
+}
+
+function closeMobileDrawers() {
+  if (!isMobileLayout()) return;
+  setRailState('left-rail', 'toggle-left-btn', false);
+  setRailState('right-drawer', 'toggle-right-btn', false);
+}
+
 function wireControls() {
-  // Rail toggles
-  document.getElementById('toggle-left-btn').addEventListener('click', (e) => {
-    const rail = document.getElementById('left-rail');
-    rail.classList.toggle('collapsed');
-    e.currentTarget.setAttribute('aria-expanded', String(!rail.classList.contains('collapsed')));
+  // Collapse both drawers on initial mobile/narrow load so the 3D globe is unobstructed.
+  if (isMobileLayout()) {
+    setRailState('left-rail', 'toggle-left-btn', false);
+    setRailState('right-drawer', 'toggle-right-btn', false);
+  }
+
+  // Rail toggles (mutually exclusive on mobile viewports)
+  document.getElementById('toggle-left-btn').addEventListener('click', () => {
+    const opening = document.getElementById('left-rail').classList.contains('collapsed');
+    if (opening && isMobileLayout()) {
+      setRailState('right-drawer', 'toggle-right-btn', false);
+      hideSatellitePopover();
+    }
+    setRailState('left-rail', 'toggle-left-btn', opening);
   });
-  document.getElementById('toggle-right-btn').addEventListener('click', (e) => {
-    const rail = document.getElementById('right-drawer');
-    rail.classList.toggle('collapsed');
-    e.currentTarget.setAttribute('aria-expanded', String(!rail.classList.contains('collapsed')));
+  document.getElementById('toggle-right-btn').addEventListener('click', () => {
+    const opening = document.getElementById('right-drawer').classList.contains('collapsed');
+    if (opening && isMobileLayout()) {
+      setRailState('left-rail', 'toggle-left-btn', false);
+      hideSatellitePopover();
+    }
+    setRailState('right-drawer', 'toggle-right-btn', opening);
   });
+  document.getElementById('mobile-backdrop')?.addEventListener('click', closeMobileDrawers);
+  window.addEventListener('resize', syncMobileBackdrop);
 
   // Auto-rotate toggle
   document.getElementById('autorotate-btn').addEventListener('click', (e) => {
@@ -301,8 +348,12 @@ function wireControls() {
   });
   document.getElementById('pop-close').addEventListener('click', hideSatellitePopover);
   document.getElementById('pop-open-drawer').addEventListener('click', () => {
+    if (isMobileLayout()) {
+      setRailState('left-rail', 'toggle-left-btn', false);
+      hideSatellitePopover();
+    }
     activateTab('sat');
-    document.getElementById('right-drawer').classList.remove('collapsed');
+    setRailState('right-drawer', 'toggle-right-btn', true);
     document.getElementById('sat-empty-state').classList.add('hidden');
     document.getElementById('sat-detail').classList.remove('hidden');
   });

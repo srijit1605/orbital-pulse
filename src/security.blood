@@ -249,7 +249,7 @@ pub fn firms_upstream_url(map_key: str, r#region: str) -> Option<str> {
         return .None
     }
     let bbox = region_bbox(r#region)
-    .Some("https://firms.modaps.eosdis.nasa.gov/api/area/csv/${key}/VIIRS_SNPP_NRT/${bbox}/1")
+    .Some("https://firms.modaps.eosdis.nasa.gov/api/area/csv/${key}/VIIRS_NOAA20_NRT/${bbox}/1")
 }
 
 /// Checks image magic bytes so HTML/JSON error pages disguised as image/* are rejected.

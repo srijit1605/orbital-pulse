@@ -270,8 +270,10 @@ export async function createGlobe(container, callbacks) {
   });
 
   const scene = new THREE.Scene();
-  const camera = new THREE.PerspectiveCamera(42, width / height, 0.1, 200);
-  camera.position.set(0, 0.75, 3.1);
+  const initialAspect = width / Math.max(1, height);
+  const camera = new THREE.PerspectiveCamera(42, initialAspect, 0.1, 200);
+  const baseZ = initialAspect < 1 ? Math.min(5.4, 3.1 / Math.max(0.55, initialAspect)) : 3.1;
+  camera.position.set(0, 0.75, baseZ);
 
   const controls = new OrbitControls(camera, renderer.domElement);
   controls.enableDamping = true;
@@ -425,7 +427,7 @@ export async function createGlobe(container, callbacks) {
 
   // Raycast clicking on satellites
   const raycaster = new THREE.Raycaster();
-  raycaster.params.Points.threshold = 0.045;
+  raycaster.params.Points.threshold = window.matchMedia('(pointer: coarse)').matches ? 0.075 : 0.045;
   const pointer = new THREE.Vector2();
   let downPos = { x: 0, y: 0 };
 
@@ -451,9 +453,15 @@ export async function createGlobe(container, callbacks) {
   const resize = () => {
     const w = container.clientWidth || window.innerWidth;
     const h = container.clientHeight || window.innerHeight;
-    camera.aspect = w / h;
+    const nextAspect = w / Math.max(1, h);
+    camera.aspect = nextAspect;
     camera.updateProjectionMatrix();
     renderer.setSize(w, h);
+    const curDist = camera.position.length();
+    const minFitDist = nextAspect < 1 ? Math.min(5.4, 3.1 / Math.max(0.55, nextAspect)) : 3.1;
+    if (nextAspect < 1 && curDist < minFitDist) {
+      camera.position.setLength(minFitDist);
+    }
   };
   window.addEventListener('resize', resize);
 
