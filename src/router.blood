@@ -299,7 +299,7 @@ pub fn route_request(
     if req.path == "/api/proxy/image" {
         let layer = extract_query_param(req.query, "layer") ?? ""
         if layer.is_empty() || !is_valid_layer(layer) {
-            return error_response(400u16, "UNSUPPORTED_LAYER", "Unsupported imagery layer. Allowed: true_color, infrared, night_lights, fire_thermal, goes19_geocolor, goes18_geocolor, goes19_ir, goes19_geocolor_hd, goes18_geocolor_hd, goes19_ir_hd.")
+            return error_response(400u16, "UNSUPPORTED_LAYER", "Unsupported imagery layer. Allowed: true_color, infrared, night_lights, blue_marble, fire_thermal, goes19_geocolor, goes18_geocolor, goes19_ir, goes19_geocolor_hd, goes18_geocolor_hd, goes19_ir_hd.")
         }
         let force_refresh = match extract_query_param(req.query, "refresh") {
             .Some("1") => true,

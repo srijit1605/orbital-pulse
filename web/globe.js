@@ -306,14 +306,45 @@ export async function createGlobe(container, callbacks) {
   const starMat = new THREE.PointsMaterial({ color: 0xcbe4ff, size: 0.12, transparent: true, opacity: 0.75 });
   scene.add(new THREE.Points(starGeo, starMat));
 
-  // Base Earth Sphere with fallback texture
+  // Base Earth Sphere with fallback texture + GPU Blue Marble gap-backfill shader
   const fallbackTex = new THREE.CanvasTexture(createFallbackEarthCanvas());
   fallbackTex.colorSpace = THREE.SRGBColorSpace;
   const earthGeo = new THREE.SphereGeometry(1, 96, 64);
-  const earthMat = new THREE.MeshPhongMaterial({
-    map: fallbackTex,
-    specular: new THREE.Color(0x162b44),
-    shininess: 14,
+  const earthMat = new THREE.ShaderMaterial({
+    uniforms: {
+      uPrimaryMap: { value: fallbackTex },
+      uBackfillMap: { value: fallbackTex },
+      uUseBackfill: { value: 0.0 },
+      uLightDir: { value: new THREE.Vector3(6, 3, 5).normalize() },
+    },
+    vertexShader: `
+      varying vec2 vUv;
+      varying vec3 vWorldNormal;
+      void main() {
+        vUv = uv;
+        vWorldNormal = normalize(mat3(modelMatrix) * normal);
+        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+      }
+    `,
+    fragmentShader: `
+      uniform sampler2D uPrimaryMap;
+      uniform sampler2D uBackfillMap;
+      uniform float uUseBackfill;
+      uniform vec3 uLightDir;
+      varying vec2 vUv;
+      varying vec3 vWorldNormal;
+      void main() {
+        vec3 primary = texture2D(uPrimaryMap, vUv).rgb;
+        vec3 backfill = texture2D(uBackfillMap, vUv).rgb * 0.88;
+        float lum = max(primary.r, max(primary.g, primary.b));
+        float fillMask = uUseBackfill * (1.0 - smoothstep(0.008, 0.032, lum));
+        vec3 albedo = mix(primary, backfill, fillMask);
+        float ndl = max(dot(normalize(vWorldNormal), uLightDir), 0.0);
+        vec3 lit = albedo * (0.78 + 0.28 * ndl);
+        gl_FragColor = vec4(lit, 1.0);
+        #include <colorspace_fragment>
+      }
+    `,
   });
   const earthMesh = new THREE.Mesh(earthGeo, earthMat);
   scene.add(earthMesh);
@@ -357,6 +388,7 @@ export async function createGlobe(container, callbacks) {
   let records = [];
   let selectedId = null;
   let activeBaseTex = fallbackTex;
+  let activeBackfillTex = null;
   let activeFireTex = null;
   let baseLoadSeq = 0;
   let lastPropagateMs = 0;
@@ -493,17 +525,36 @@ export async function createGlobe(container, callbacks) {
       orbitLine.visible = true;
       selectedMarker.visible = true;
     },
-    async loadBaseLayer(url, forceRefresh = false) {
+    async loadBaseLayer(url, forceRefresh = false, backfillUrl = null) {
       const seq = (baseLoadSeq += 1);
       try {
-        const loaded = await loadTextureViaFetch(url, forceRefresh);
+        const promises = [loadTextureViaFetch(url, forceRefresh)];
+        const needBackfill = Boolean(backfillUrl) && !activeBackfillTex;
+        if (needBackfill) {
+          promises.push(loadTextureViaFetch(backfillUrl, false).catch(() => null));
+        }
+        const [loaded, loadedBackfill] = await Promise.all(promises);
+        if (loadedBackfill?.tex) {
+          if (activeBackfillTex) {
+            loadedBackfill.tex.dispose();
+            if (typeof ImageBitmap !== 'undefined' && loadedBackfill.tex.image instanceof ImageBitmap) {
+              loadedBackfill.tex.image.close();
+            }
+          } else {
+            activeBackfillTex = loadedBackfill.tex;
+            earthMat.uniforms.uBackfillMap.value = activeBackfillTex;
+          }
+        }
         if (seq !== baseLoadSeq) {
           loaded.tex.dispose();
+          if (typeof ImageBitmap !== 'undefined' && loaded.tex.image instanceof ImageBitmap) {
+            loaded.tex.image.close();
+          }
           return { ok: true, cache: 'superseded', date: loaded.dateHeader };
         }
         const old = activeBaseTex;
-        earthMat.map = loaded.tex;
-        earthMat.needsUpdate = true;
+        earthMat.uniforms.uPrimaryMap.value = loaded.tex;
+        earthMat.uniforms.uUseBackfill.value = backfillUrl && activeBackfillTex ? 1.0 : 0.0;
         activeBaseTex = loaded.tex;
         if (old && old !== fallbackTex) {
           old.dispose();

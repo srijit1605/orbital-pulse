@@ -45,6 +45,7 @@ test "imagery layer allowlist rejects arbitrary urls and traversal" {
     assert is_valid_layer("true_color")
     assert is_valid_layer("infrared")
     assert is_valid_layer("night_lights")
+    assert is_valid_layer("blue_marble")
     assert is_valid_layer("fire_thermal")
     assert is_valid_layer("goes19_geocolor")
     assert is_valid_layer("goes18_geocolor")
@@ -59,6 +60,7 @@ test "imagery layer allowlist rejects arbitrary urls and traversal" {
     assert layer_content_type("true_color") == "image/jpeg"
     assert image_layer_upstream_url("goes19_geocolor", "2026-12-29") == .Some("https://cdn.star.nesdis.noaa.gov/GOES19/ABI/FD/GEOCOLOR/678x678.jpg")
     assert image_layer_upstream_url("goes19_geocolor_hd", "2026-12-29") == .Some("https://cdn.star.nesdis.noaa.gov/GOES19/ABI/FD/GEOCOLOR/1808x1808.jpg")
+    assert image_layer_upstream_url("blue_marble", "2026-12-29").is_some()
 }
 
 test "upstream url allowlist enforces https exact host and no userinfo" {

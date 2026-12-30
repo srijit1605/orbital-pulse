@@ -834,13 +834,14 @@ pub fn get_proxied_image(
 
     if fetched_bytes is .Some(img) {
         let copy = clone_bytes(img.view_of())
+        let img_ttl = if layer == "blue_marble" { 86400u64 } else { cfg.earth_refresh_seconds }
         cache_put(
             mut cache,
             key,
             move img,
             expected_ct,
             now_s,
-            cfg.earth_refresh_seconds,
+            img_ttl,
             now_iso,
             chosen_date,
             1u64,
@@ -852,7 +853,7 @@ pub fn get_proxied_image(
             cache_header: if allow_refresh && had_entry { "refreshed" } else { "miss" },
             date_header: chosen_date.clone(),
             last_updated_iso: now_iso,
-            max_age_s: cfg.earth_refresh_seconds,
+            max_age_s: img_ttl,
             is_json_error: false,
         }
     }

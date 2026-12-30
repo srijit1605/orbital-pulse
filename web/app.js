@@ -160,7 +160,8 @@ function activateTab(name) {
 
 async function refreshEarthImagery(force = false) {
   const url = buildImageUrl(state.activeBaseLayer, force, state.imageryDateMode);
-  const res = await state.globe?.loadBaseLayer(url, force);
+  const backfillUrl = state.activeBaseLayer === 'true_color' ? buildImageUrl('blue_marble', false) : null;
+  const res = await state.globe?.loadBaseLayer(url, force, backfillUrl);
   if (state.fireOverlayEnabled) {
     await state.globe?.setFireOverlay(true, buildImageUrl('fire_thermal', force, state.imageryDateMode), force);
   }

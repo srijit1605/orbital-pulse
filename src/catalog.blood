@@ -117,7 +117,7 @@ pub fn build_earth_config_response(
         label: "True Color",
         kind: "base",
         proxy_url: "/api/proxy/image?layer=true_color",
-        attribution: "NASA EOSDIS GIBS (VIIRS NOAA-20)",
+        attribution: "NASA EOSDIS GIBS (VIIRS NOAA-20 + Blue Marble polar/gap backfill)",
         update_cadence: "daily rolling",
         transparent: false,
     })
@@ -126,7 +126,7 @@ pub fn build_earth_config_response(
         label: "Infrared (Thermal)",
         kind: "base",
         proxy_url: "/api/proxy/image?layer=infrared",
-        attribution: "NASA EOSDIS GIBS (VIIRS NOAA-20 Band I5)",
+        attribution: "NASA EOSDIS GIBS (VIIRS NOAA-20 + MODIS Aqua Night/Day)",
         update_cadence: "daily rolling",
         transparent: false,
     })
