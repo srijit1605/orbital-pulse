@@ -212,6 +212,9 @@ jobs:
             node --check --input-type=module < "$file"
           done
 
+      - name: Run frontend pass-prediction & watchlist unit tests
+        run: node --test tests/passes.test.mjs
+
       - name: Run static sanity checks on web assets and env hygiene
         run: |
           set -euo pipefail

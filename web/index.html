@@ -157,6 +157,7 @@
     <aside id="right-drawer" class="rail rail-right" aria-label="Telemetry and live imagery drawer">
       <nav class="drawer-tabs" role="tablist" aria-label="Telemetry views">
         <button class="tab-btn active" type="button" role="tab" aria-selected="true" data-tab="sat">SAT</button>
+        <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="passes">PASSES</button>
         <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="goes">GOES</button>
         <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="swpc">SWPC</button>
         <button class="tab-btn" type="button" role="tab" aria-selected="false" data-tab="fire">FIRMS</button>
@@ -179,7 +180,10 @@
           <button id="sat-back-btn" class="link-btn mono" type="button">&larr; All Satellites</button>
           <div class="detail-header">
             <h3 id="sat-name" class="detail-title">--</h3>
-            <span id="sat-norad" class="pill pill-outline mono">NORAD --</span>
+            <div class="detail-actions">
+              <button id="sat-watch-btn" class="mini-btn watch-btn mono" type="button" aria-pressed="false" title="Add/remove from watchlist">&#9734; Watch</button>
+              <span id="sat-norad" class="pill pill-outline mono">NORAD --</span>
+            </div>
           </div>
           <div class="metrics-grid">
             <div class="metric-card"><span class="metric-label">COUNTRY</span><span id="sat-country" class="metric-val mono">--</span></div>
@@ -194,6 +198,38 @@
           <h4 class="subsection-title">SATNOGS TRANSMITTERS</h4>
           <div id="tx-list" class="tx-list"></div>
         </div>
+      </section>
+
+      <!-- Tab: Ground Station Pass Predictions & Watchlist (US-008) -->
+      <section id="tab-passes" class="tab-panel" role="tabpanel">
+        <p class="meta-note">Observer coordinates stay strictly in your browser (never sent to the backend).</p>
+        <form id="observer-form" class="observer-form" novalidate>
+          <div class="observer-grid">
+            <label class="obs-field">
+              <span class="metric-label">LAT</span>
+              <input id="obs-lat" class="sat-search mono" type="number" step="0.0001" min="-90" max="90" placeholder="28.6139" />
+            </label>
+            <label class="obs-field">
+              <span class="metric-label">LON</span>
+              <input id="obs-lon" class="sat-search mono" type="number" step="0.0001" min="-180" max="180" placeholder="77.2090" />
+            </label>
+            <label class="obs-field">
+              <span class="metric-label">MIN EL°</span>
+              <input id="obs-min-el" class="sat-search mono" type="number" step="1" min="0" max="85" value="10" />
+            </label>
+          </div>
+          <div class="observer-actions">
+            <button id="obs-save-btn" class="action-btn" type="submit">Save Observer</button>
+            <button id="obs-gps-btn" class="mini-btn" type="button">Use GPS</button>
+          </div>
+          <p id="obs-error" class="meta-note err-text hidden" role="alert"></p>
+        </form>
+
+        <h4 class="subsection-title">WATCHLIST <span id="watchlist-count" class="mono muted">0</span></h4>
+        <div id="watchlist-container" class="watchlist-container"></div>
+
+        <h4 class="subsection-title">UPCOMING 24H PASSES</h4>
+        <div id="passes-list" class="passes-list"></div>
       </section>
 
       <!-- Tab: GOES-19/18 Full Disk Previews -->
@@ -300,6 +336,7 @@
     <p id="pop-alt-names" class="meta-note mono hidden"></p>
     <div class="pop-foot">
       <a id="pop-website" class="pop-link mono hidden" target="_blank" rel="noopener noreferrer">Official Page &nearr;</a>
+      <button id="pop-watch-btn" class="mini-btn watch-btn mono" type="button" aria-pressed="false">&#9734; Watch</button>
       <button id="pop-open-drawer" class="mini-btn mono" type="button">Transmitters &rarr;</button>
     </div>
   </div>

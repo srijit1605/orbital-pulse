@@ -3,6 +3,7 @@
 // picking, and graceful Canvas2D fallback when WebGL or CDN modules are unavailable.
 
 import { latLonAltToCartesian, propagateLatLonAlt, computeOrbitTrack } from './orbits.js';
+import { computeFootprintRingLatLon } from './passes.js';
 
 const GROUP_COLORS = {
   stations: '#38d9f5',
@@ -145,6 +146,8 @@ class Canvas2DFallbackGlobe {
   }
 
   setFireOpacity() {}
+
+  setObserver() {}
 
   render(nowDate) {
     const ctx = this.ctx;
@@ -425,6 +428,42 @@ export async function createGlobe(container, callbacks) {
   selectedMarker.visible = false;
   scene.add(selectedMarker);
 
+  // Selected satellite ground visibility footprint ring (pre-allocated buffer, zero GC churn)
+  const FOOTPRINT_SEGS = 64;
+  const footprintPositions = new Float32Array(FOOTPRINT_SEGS * 3);
+  const footprintGeo = new THREE.BufferGeometry();
+  footprintGeo.setAttribute('position', new THREE.BufferAttribute(footprintPositions, 3));
+  const footprintMat = new THREE.LineBasicMaterial({
+    color: 0x38bdf8,
+    transparent: true,
+    opacity: 0.72,
+  });
+  const footprintRing = new THREE.LineLoop(footprintGeo, footprintMat);
+  footprintRing.visible = false;
+  scene.add(footprintRing);
+
+  // Observer ground-station beacon pin (strictly client-side coordinates)
+  const observerGeo = new THREE.SphereGeometry(0.018, 12, 10);
+  const observerMat = new THREE.MeshBasicMaterial({ color: 0xf59e0b });
+  const observerMarker = new THREE.Mesh(observerGeo, observerMat);
+  observerMarker.visible = false;
+  scene.add(observerMarker);
+
+  function updateFootprintRing(geo) {
+    const ring = computeFootprintRingLatLon(geo.lat, geo.lon, geo.altKm, 0, FOOTPRINT_SEGS);
+    const phiOffset = 1.008;
+    for (let i = 0; i < FOOTPRINT_SEGS; i += 1) {
+      const pt = ring[i];
+      const phi = (90.0 - pt.lat) * (Math.PI / 180.0);
+      const theta = (pt.lon + 180.0) * (Math.PI / 180.0);
+      footprintPositions[i * 3] = -phiOffset * Math.sin(phi) * Math.cos(theta);
+      footprintPositions[i * 3 + 1] = phiOffset * Math.cos(phi);
+      footprintPositions[i * 3 + 2] = phiOffset * Math.sin(phi) * Math.sin(theta);
+    }
+    footprintGeo.attributes.position.needsUpdate = true;
+    footprintRing.visible = true;
+  }
+
   // Raycast clicking on satellites
   const raycaster = new THREE.Raycaster();
   raycaster.params.Points.threshold = window.matchMedia('(pointer: coarse)').matches ? 0.075 : 0.045;
@@ -520,6 +559,7 @@ export async function createGlobe(container, callbacks) {
       if (!rec) {
         orbitLine.visible = false;
         selectedMarker.visible = false;
+        footprintRing.visible = false;
         return;
       }
       const track = computeOrbitTrack(rec, nowDate, 96);
@@ -532,6 +572,22 @@ export async function createGlobe(container, callbacks) {
       orbitGeo.setAttribute('position', new THREE.BufferAttribute(verts, 3));
       orbitLine.visible = true;
       selectedMarker.visible = true;
+      updateFootprintRing(propagateLatLonAlt(rec, nowDate));
+    },
+    setObserver(observer) {
+      if (!observer || !Number.isFinite(observer.lat) || !Number.isFinite(observer.lon)) {
+        observerMarker.visible = false;
+        return;
+      }
+      const r = 1.012;
+      const phi = (90.0 - observer.lat) * (Math.PI / 180.0);
+      const theta = (observer.lon + 180.0) * (Math.PI / 180.0);
+      observerMarker.position.set(
+        -r * Math.sin(phi) * Math.cos(theta),
+        r * Math.cos(phi),
+        r * Math.sin(phi) * Math.sin(theta),
+      );
+      observerMarker.visible = true;
     },
     async loadBaseLayer(url, forceRefresh = false, backfillUrl = null) {
       const seq = (baseLoadSeq += 1);
@@ -632,6 +688,7 @@ export async function createGlobe(container, callbacks) {
           satPositions[i * 3 + 2] = pos.z;
           if (rec.id === selectedId) {
             selectedMarker.position.set(pos.x, pos.y, pos.z);
+            updateFootprintRing(geo);
           }
         }
         satGeo.attributes.position.needsUpdate = true;

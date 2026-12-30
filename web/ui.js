@@ -20,6 +20,90 @@ function statusPillClass(status) {
   return 'pill pill-muted';
 }
 
+export function renderWatchlist(watchlistIds, allRecords, onSelectSat, onRemoveId) {
+  const container = document.getElementById('watchlist-container');
+  const countEl = document.getElementById('watchlist-count');
+  if (countEl) countEl.textContent = String(watchlistIds.length);
+  if (!container) return;
+  clear(container);
+
+  if (!watchlistIds.length) {
+    container.appendChild(el('p', 'meta-note muted', 'No bookmarked satellites yet. Click ★ Watch on any satellite to track its passes.'));
+    return;
+  }
+
+  for (const noradId of watchlistIds) {
+    const rec = allRecords.find((r) => r.norad_cat_id === noradId);
+    const row = el('div', 'watchlist-row');
+    const selectBtn = el('button', 'link-btn mono watchlist-pick', rec ? rec.object_name : `NORAD ${noradId}`);
+    selectBtn.type = 'button';
+    if (rec) {
+      selectBtn.addEventListener('click', () => onSelectSat(rec));
+    } else {
+      selectBtn.disabled = true;
+      selectBtn.title = 'Enable the matching satellite group to load this object';
+    }
+    const removeBtn = el('button', 'mini-btn mono', '×');
+    removeBtn.type = 'button';
+    removeBtn.setAttribute('aria-label', `Remove NORAD ${noradId} from watchlist`);
+    removeBtn.addEventListener('click', () => onRemoveId(noradId));
+    row.appendChild(selectBtn);
+    row.appendChild(removeBtn);
+    container.appendChild(row);
+  }
+}
+
+export function renderPassesList(passes, observer, hasTargets, onSelectSatId, formatRelativeStart, azimuthToCompass) {
+  const container = document.getElementById('passes-list');
+  if (!container) return;
+  clear(container);
+
+  if (!observer) {
+    container.appendChild(el('p', 'meta-note muted', 'Save an observer latitude & longitude above to predict upcoming passes.'));
+    return;
+  }
+  if (!hasTargets) {
+    container.appendChild(el('p', 'meta-note muted', 'Watchlist is empty and no satellite is selected. Select or watch a satellite first.'));
+    return;
+  }
+  if (!passes.length) {
+    container.appendChild(el('p', 'meta-note muted', `No passes above ${observer.minElevDeg}° in the next 24 hours.`));
+    return;
+  }
+
+  for (const p of passes) {
+    const card = el('button', 'pass-card');
+    card.type = 'button';
+    card.addEventListener('click', () => onSelectSatId(p.norad_cat_id));
+
+    const head = el('div', 'pass-head');
+    head.appendChild(el('span', 'pass-name mono', p.object_name));
+    const elBadge = el('span', p.maxElDeg >= 40 ? 'pill pill-ok mono' : 'pill pill-outline mono', `${p.maxElDeg}° MAX`);
+    head.appendChild(elBadge);
+
+    const aosStr = new Date(p.aosMs).toISOString().slice(11, 16);
+    const meta = el('div', 'pass-meta mono muted');
+    const rel = formatRelativeStart(p.aosMs);
+    const durMin = Math.max(1, Math.round(p.durationSec / 60));
+    meta.textContent = `AOS ${aosStr}Z (${rel}) · ${durMin}m · ${azimuthToCompass(p.aosAzDeg)} → ${azimuthToCompass(p.losAzDeg)}`;
+
+    card.appendChild(head);
+    card.appendChild(meta);
+    container.appendChild(card);
+  }
+}
+
+export function updateWatchButtons(isWatched) {
+  const label = isWatched ? '★ Watching' : '☆ Watch';
+  for (const id of ['sat-watch-btn', 'pop-watch-btn']) {
+    const btn = document.getElementById(id);
+    if (!btn) continue;
+    btn.textContent = label;
+    btn.setAttribute('aria-pressed', String(isWatched));
+    btn.classList.toggle('active', isWatched);
+  }
+}
+
 export function formatMmSs(totalSeconds) {
   const s = Math.max(0, Math.floor(totalSeconds));
   const mm = String(Math.floor(s / 60)).padStart(2, '0');

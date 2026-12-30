@@ -11,6 +11,16 @@ import {
   subscribeTelemetry,
 } from './api.js';
 import { initOrbitLibrary, buildSatRecord, propagateLatLonAlt } from './orbits.js';
+import {
+  validateObserver,
+  safeLoadObserver,
+  safeSaveObserver,
+  safeLoadWatchlist,
+  safeSaveWatchlist,
+  predictPasses,
+  formatRelativeStart,
+  azimuthToCompass,
+} from './passes.js';
 import { createGlobe } from './globe.js';
 import {
   formatMmSs,
@@ -23,6 +33,9 @@ import {
   renderWildfires,
   renderTransmitters,
   renderSatelliteDirectory,
+  renderWatchlist,
+  renderPassesList,
+  updateWatchButtons,
   showSatellitePopover,
   hideSatellitePopover,
   hydrateSatelliteProfile,
@@ -52,6 +65,8 @@ const state = {
   satProfileSeq: 0,
   goesPreviews: null,
   goesPreviewsLoaded: false,
+  observer: safeLoadObserver(),
+  watchlist: safeLoadWatchlist(),
 };
 
 function updateBanner(msg) {
@@ -76,12 +91,76 @@ function combinedSatellites() {
   return all;
 }
 
+function refreshPassesPanel() {
+  const all = allLoadedSatellites();
+  renderWatchlist(
+    state.watchlist,
+    all,
+    (rec) => selectSatellite(rec, null, false),
+    (noradId) => toggleWatchlist(noradId),
+  );
+
+  const targets = state.watchlist.length > 0
+    ? all.filter((r) => state.watchlist.includes(r.norad_cat_id))
+    : state.selectedSat
+      ? [state.selectedSat]
+      : [];
+
+  let upcoming = [];
+  if (state.observer && targets.length > 0) {
+    const now = new Date();
+    const seenKeys = new Set();
+    for (const rec of targets.slice(0, 12)) {
+      if (seenKeys.has(rec.norad_cat_id)) continue;
+      seenKeys.add(rec.norad_cat_id);
+      upcoming.push(...predictPasses(rec, state.observer, now, 24, 30, 5));
+    }
+    upcoming.sort((a, b) => a.aosMs - b.aosMs);
+    upcoming = upcoming.slice(0, 15);
+  }
+
+  renderPassesList(
+    upcoming,
+    state.observer,
+    targets.length > 0,
+    (noradId) => {
+      const target = all.find((r) => r.norad_cat_id === noradId);
+      if (target) selectSatellite(target, null, true);
+    },
+    formatRelativeStart,
+    azimuthToCompass,
+  );
+}
+
+function allLoadedSatellites() {
+  const out = [];
+  for (const group of ['stations', 'weather', 'visual', 'starlink']) {
+    out.push(...state.groupRecords[group]);
+  }
+  return out;
+}
+
+function toggleWatchlist(noradId) {
+  if (!Number.isInteger(noradId)) return;
+  if (state.watchlist.includes(noradId)) {
+    state.watchlist = state.watchlist.filter((id) => id !== noradId);
+  } else {
+    state.watchlist = [...state.watchlist, noradId].slice(0, 50);
+  }
+  safeSaveWatchlist(state.watchlist);
+  if (state.selectedSat) {
+    updateWatchButtons(state.watchlist.includes(state.selectedSat.norad_cat_id));
+  }
+  refreshPassesPanel();
+}
+
 function syncGlobeSatellites() {
   const list = combinedSatellites();
   state.globe?.setSatellites(list);
   document.getElementById('sat-total-count').textContent = String(list.length);
   document.getElementById('tick-sats').textContent = String(list.length);
   renderSatelliteDirectory(list, state.satSearchQuery, state.selectedSat?.id, (rec) => selectSatellite(rec, null));
+  refreshPassesPanel();
 }
 
 async function loadSatelliteGroup(group) {
@@ -106,7 +185,9 @@ async function selectSatellite(rec, point = null, openDrawer = false) {
   const geo = propagateLatLonAlt(rec, now);
   state.globe?.setSelectedSatellite(rec.id, now);
   updateSelectedSatelliteTelemetry(rec, geo);
+  updateWatchButtons(state.watchlist.includes(rec.norad_cat_id));
   showSatellitePopover(rec, geo, point);
+  refreshPassesPanel();
   renderSatelliteDirectory(combinedSatellites(), state.satSearchQuery, rec.id, (r) => selectSatellite(r, null));
   if (openDrawer) {
     if (isMobileLayout()) {
@@ -161,6 +242,9 @@ function activateTab(name) {
   if (name === 'goes' && !state.goesPreviewsLoaded && state.goesPreviews) {
     state.goesPreviewsLoaded = true;
     renderGoesPreviews(state.goesPreviews, openModal);
+  }
+  if (name === 'passes') {
+    refreshPassesPanel();
   }
 }
 
@@ -359,6 +443,66 @@ function wireControls() {
   });
   document.getElementById('sat-chip-clear').addEventListener('click', clearSelection);
 
+  // Watchlist toggle buttons
+  document.getElementById('sat-watch-btn')?.addEventListener('click', () => {
+    if (state.selectedSat) toggleWatchlist(state.selectedSat.norad_cat_id);
+  });
+  document.getElementById('pop-watch-btn')?.addEventListener('click', () => {
+    if (state.selectedSat) toggleWatchlist(state.selectedSat.norad_cat_id);
+  });
+
+  // Observer form (strictly client-side localStorage)
+  const latInput = document.getElementById('obs-lat');
+  const lonInput = document.getElementById('obs-lon');
+  const minElInput = document.getElementById('obs-min-el');
+  const obsErr = document.getElementById('obs-error');
+  if (state.observer && latInput && lonInput && minElInput) {
+    latInput.value = String(state.observer.lat);
+    lonInput.value = String(state.observer.lon);
+    minElInput.value = String(state.observer.minElevDeg);
+  }
+  document.getElementById('observer-form')?.addEventListener('submit', (e) => {
+    e.preventDefault();
+    const res = validateObserver(latInput.value, lonInput.value, minElInput.value);
+    if (!res.ok) {
+      obsErr.textContent = res.error;
+      obsErr.classList.remove('hidden');
+      return;
+    }
+    obsErr.classList.add('hidden');
+    obsErr.textContent = '';
+    state.observer = res.observer;
+    safeSaveObserver(res.observer);
+    state.globe?.setObserver(res.observer);
+    refreshPassesPanel();
+  });
+  document.getElementById('obs-gps-btn')?.addEventListener('click', () => {
+    if (!navigator.geolocation) {
+      obsErr.textContent = 'Geolocation is not supported in this browser.';
+      obsErr.classList.remove('hidden');
+      return;
+    }
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        const res = validateObserver(pos.coords.latitude, pos.coords.longitude, minElInput.value || 10);
+        if (!res.ok) return;
+        latInput.value = String(res.observer.lat);
+        lonInput.value = String(res.observer.lon);
+        obsErr.classList.add('hidden');
+        obsErr.textContent = '';
+        state.observer = res.observer;
+        safeSaveObserver(res.observer);
+        state.globe?.setObserver(res.observer);
+        refreshPassesPanel();
+      },
+      () => {
+        obsErr.textContent = 'Could not access GPS location. Enter coordinates manually.';
+        obsErr.classList.remove('hidden');
+      },
+      { timeout: 8000 },
+    );
+  });
+
   // Manual feeds sync & FIRMS reload
   document.getElementById('reload-feeds-btn').addEventListener('click', async () => {
     try {
@@ -435,6 +579,10 @@ async function bootstrap() {
     },
   });
   document.getElementById('renderer-badge').textContent = `${state.globe.mode.toUpperCase()} · ${state.orbitEngine.toUpperCase()}`;
+  if (state.observer) {
+    state.globe.setObserver(state.observer);
+  }
+  refreshPassesPanel();
 
   startTimers();
 

@@ -1253,3 +1253,96 @@ a:focus-visible {
     transition: none;
   }
 }
+
+/* Option B / US-008: Ground-Station Passes & Watchlist */
+.observer-form {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px;
+  margin-bottom: 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.55);
+}
+.observer-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+.obs-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+.observer-actions {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+}
+.err-text {
+  color: #fb7185;
+  margin: 0;
+}
+.watchlist-container,
+.passes-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 12px;
+}
+.watchlist-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+  padding: 5px 8px;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: rgba(15, 23, 42, 0.45);
+}
+.watchlist-pick {
+  text-align: left;
+  font-size: 11px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.pass-card {
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: rgba(15, 23, 42, 0.55);
+  color: var(--text);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+.pass-card:hover {
+  border-color: var(--accent);
+}
+.pass-head {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 6px;
+}
+.pass-name {
+  font-size: 11px;
+  font-weight: 700;
+}
+.pass-meta {
+  font-size: 10px;
+}
+.detail-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.watch-btn.active {
+  border-color: #f59e0b;
+  color: #fbbf24;
+}

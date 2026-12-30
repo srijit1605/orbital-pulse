@@ -24,7 +24,7 @@ Deliver **Orbital Pulse**, a unified dark mission-control web application backed
 | US-005 | SatNOGS DB transmitters, env-key adapters & commercial catalog | Feeds & Extensibility | P1 | M | US-001, US-002 | Done | Sprint 01 |
 | US-006 | SSE live event stream & feed health diagnostics | Observability & UX | P1 | S | US-001 | Done | Sprint 01 |
 | US-007 | Automated test suite & GitHub Actions CI quality gates | Quality & CI/CD | P0 | S | US-001 | Done | Sprint 01 |
-| US-008 | Ground station pass predictions & saved watchlist | Mission Planning | P2 | M | US-002, US-005 | Backlog | Future |
+| US-008 | Ground station pass predictions & saved watchlist | Mission Planning | P2 | M | US-002, US-005 | Done | Sprint 03 |
 
 ---
 
