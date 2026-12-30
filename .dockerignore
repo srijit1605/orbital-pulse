@@ -1,0 +1,20 @@
+# Keep the Vercel container build context minimal
+.git
+.github
+.agents
+.vscode
+.idea
+.DS_Store
+
+# Never copy local secrets or host binaries
+.env
+.env.*
+!.env.example
+bin/
+*.o
+*.out
+
+# Non-runtime docs
+docs/
+AGENTS.md
+README.md

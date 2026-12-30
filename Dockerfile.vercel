@@ -1,0 +1,68 @@
+# syntax=docker/dockerfile:1
+# Multi-stage Vercel Container Function build for Orbital Pulse (Blood 0.0.26).
+# Vercel auto-detects Dockerfile.vercel at the repository root.
+# Remember to set PORT=8080 in Vercel Project Settings -> Environment Variables
+# (required so the container runs as a non-root user instead of binding port 80).
+
+FROM ubuntu:24.04 AS builder
+
+ARG BLOOD_VERSION=0.0.26
+ENV DEBIAN_FRONTEND=noninteractive
+ENV BLOOD_CPU=generic
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates \
+      clang \
+      curl \
+      lld \
+    && rm -rf /var/lib/apt/lists/*
+
+# Pre-alpha Blood installer: enforce HTTPS TLS 1.2+ and non-empty shell script.
+RUN set -eu; \
+    installer="/tmp/blood-install.sh"; \
+    curl -fsSL --proto '=https' --proto-redir '=https' --tlsv1.2 \
+      "https://blood-lang.org/install.sh" -o "$installer"; \
+    test -s "$installer"; \
+    head -n 1 "$installer" | grep -Eq '^#!.*/(env[[:space:]]+)?(ba)?sh'; \
+    sh "$installer"; \
+    rm -f "$installer"; \
+    /root/.blood/bin/blood toolchain install "${BLOOD_VERSION}" || true; \
+    /root/.blood/bin/blood toolchain use "${BLOOD_VERSION}" || true; \
+    /root/.blood/bin/blood --version
+
+ENV PATH="/root/.blood/bin:${PATH}"
+
+WORKDIR /app
+COPY package.blood ./
+COPY src ./src
+
+# Validate and build the native Blood binary (portable CPU target).
+RUN mkdir -p /app/bin \
+    && blood check \
+    && blood build orbital_pulse.main -o /app/bin/orbital-pulse
+
+# Minimal runtime image (matches builder glibc 2.39).
+FROM ubuntu:24.04 AS runtime
+
+ENV DEBIAN_FRONTEND=noninteractive
+ENV HOST=0.0.0.0
+ENV PORT=8080
+ENV WEB_ROOT=/app/web
+ENV EARTH_REFRESH_SECONDS=1800
+
+# Blood's curl_allowlisted upstream transport invokes /usr/bin/curl.
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates \
+      curl \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --create-home --shell /usr/sbin/nologin orbital
+
+WORKDIR /app
+COPY --from=builder /app/bin/orbital-pulse /app/bin/orbital-pulse
+COPY web /app/web
+
+RUN chown -R orbital:orbital /app
+USER orbital
+
+EXPOSE 8080
+CMD ["/app/bin/orbital-pulse"]

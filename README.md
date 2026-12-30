@@ -57,3 +57,17 @@ During Sprint 1 implementation in an offline sandbox, `blood pkg add http` was u
 - Spec: [docs/agile/specs/US-001-orbital-pulse.md](docs/agile/specs/US-001-orbital-pulse.md)
 - ADR: [docs/agile/adrs/ADR-0001-blood-threejs-architecture.md](docs/agile/adrs/ADR-0001-blood-threejs-architecture.md)
 - Blood 0.0.26 standards: [AGENTS.md](AGENTS.md)
+
+## Deploy to Vercel (Container Function)
+
+This repo ships a multi-stage [`Dockerfile.vercel`](./Dockerfile.vercel) (Ubuntu 24.04, Clang 18, Blood `0.0.26`, non-root runtime user) that Vercel auto-detects as a **Container Function**:
+
+1. Push `Dockerfile.vercel` and `.dockerignore` to `srijit1605/orbital-pulse`.
+2. In the **Vercel Dashboard**, click **Add New → Project** and import `srijit1605/orbital-pulse`.
+3. Under **Settings → Environment Variables**, set:
+   - `PORT` = `8080` *(required so the non-root container runs without binding port 80)*
+   - `HOST` = `0.0.0.0`
+   - *(Optional)* `FIRMS_MAP_KEY`, `COPERNICUS_CLIENT_ID`, `COPERNICUS_CLIENT_SECRET`, `MOSDAC_USER`, `MOSDAC_PASS`
+4. Click **Deploy** (or run `npm i -g vercel && vercel login && vercel --prod` from the repo root).
+
+> **Notes:** Vercel Container Functions are stateless and scale to zero after idle periods (5 min in prod / 30 s in preview). All satellite feeds re-warm on demand, and every proxied image stays under Vercel's 4.5 MB Function response cap. Blood `0.0.26` is pre-alpha.
